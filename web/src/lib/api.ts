@@ -90,11 +90,18 @@ export const bindingStartSchema = z.object({
 
 export const bindableUpstreamSchema = z.object({
 	id: z.string(),
-	display_name: z.string()
+	display_name: z.string(),
+	oauth: z.boolean(),
+	token: z.boolean()
 });
 
 export const bindableUpstreamsSchema = z.object({
 	upstreams: z.array(bindableUpstreamSchema)
+});
+
+export const tokenBindingSchema = z.object({
+	upstream: z.string(),
+	rebound: z.boolean()
 });
 
 export type BindableUpstream = z.infer<typeof bindableUpstreamSchema>;

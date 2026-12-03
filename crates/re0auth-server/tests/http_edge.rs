@@ -1737,6 +1737,47 @@ async fn bindings_require_a_session() {
 }
 
 #[tokio::test]
+async fn pasted_token_bind_requires_session_and_csrf() {
+    let app = app_with_binding().await;
+    let body = r#"{"upstream":"phigros","token":"pasted-token"}"#.to_string();
+
+    let (status, response, _) = post_with_headers(
+        &app,
+        "/api/me/bindings/token",
+        body.clone(),
+        &[("content-type", "application/json")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {response}");
+
+    let (cookie, csrf) = authenticated(&app).await;
+    let (status, response, _) = post_with_headers(
+        &app,
+        "/api/me/bindings/token",
+        body.clone(),
+        &[
+            ("content-type", "application/json"),
+            ("cookie", cookie.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {response}");
+
+    let (status, response, _) = post_with_headers(
+        &app,
+        "/api/me/bindings/token",
+        body,
+        &[
+            ("content-type", "application/json"),
+            ("cookie", cookie.as_str()),
+            ("x-csrf-token", csrf.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {response}");
+}
+
+#[tokio::test]
 async fn revoking_a_binding_requires_csrf_and_ownership() {
     let app = app().await;
     let (cookie, csrf) = authenticated(&app).await;

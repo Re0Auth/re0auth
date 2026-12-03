@@ -215,6 +215,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/bindings/begin", post(binding_routes::begin))
         .route("/api/me/bindings/callback", get(binding_routes::complete))
         .route("/api/me/bindings/upstreams", get(binding_routes::upstreams))
+        .route("/api/me/bindings/token", post(binding_routes::bind_token))
         .route(
             "/api/me/bindings/{id}",
             delete(binding_routes::revoke_binding),

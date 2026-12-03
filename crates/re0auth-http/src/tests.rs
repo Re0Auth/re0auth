@@ -969,12 +969,24 @@ fn the_binding_shapes_match_the_spas_schemas() {
         upstreams: vec![crate::binding_routes::BindableUpstreamView {
             id: "phigros".to_string(),
             display_name: "Phigros Query".to_string(),
+            oauth: true,
+            token: false,
         }],
     })
     .expect("serialise BindableUpstreamsView");
     assert_eq!(
         spa_schema_fields(&api, "bindableUpstreamsSchema"),
         json_keys(&upstreams)
+    );
+
+    let token = serde_json::to_value(crate::binding_routes::TokenBindingView {
+        upstream: "phigros".to_string(),
+        rebound: false,
+    })
+    .expect("serialise TokenBindingView");
+    assert_eq!(
+        spa_schema_fields(&api, "tokenBindingSchema"),
+        json_keys(&token)
     );
 
     let summary = serde_json::to_value(re0auth_app::auth::BindingRevocationSummary {

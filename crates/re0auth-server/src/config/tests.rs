@@ -4,6 +4,7 @@ use re0auth_adapters::storage::SqliteSynchronous;
 use re0auth_api::view::ViewOutput;
 use resource_body::binary_resource;
 
+mod headers;
 mod resource_body;
 
 fn example_path() -> std::path::PathBuf {
@@ -568,7 +569,9 @@ fn config_with_connector_oauth(oauth: ConnectorOAuthConfig) -> Config {
         allow_loopback: false,
         expose_in_openapi: true,
         resources: Vec::new(),
+        headers: Vec::new(),
         oauth: Some(oauth),
+        token: None,
     });
     cfg
 }
@@ -840,6 +843,7 @@ pub(super) fn resource_with_view(view: Option<ViewConfig>) -> ResourceConfig {
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        headers: Vec::new(),
     }
 }
 
@@ -908,6 +912,7 @@ pub(super) fn phihub_resource(name: &str, path: &str, fields: &[(&str, &str)]) -
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        headers: Vec::new(),
     }
 }
 
@@ -1136,6 +1141,7 @@ fn resource_with_params(params: Vec<ParamConfig>, method: &str) -> ResourceConfi
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        headers: Vec::new(),
     }
 }
 

@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use re0auth_api::BindingId;
+use re0auth_api::{BindingId, SecretString};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -52,6 +52,8 @@ pub(crate) struct BindableUpstreamsView {
 pub(crate) struct BindableUpstreamView {
     pub(crate) id: String,
     pub(crate) display_name: String,
+    pub(crate) oauth: bool,
+    pub(crate) token: bool,
 }
 
 /// Creates a binding flow and returns where to send the browser.
@@ -105,6 +107,73 @@ pub(crate) async fn begin(
     ))
 }
 
+/// The body of a pasted-token bind.
+///
+/// Deliberately no `Debug`: the token must never be formatted into a log line or
+/// a panic message.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub(crate) struct TokenBindingBody {
+    upstream: String,
+    token: String,
+}
+
+/// A completed pasted-token bind.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct TokenBindingView {
+    pub upstream: String,
+    pub rebound: bool,
+}
+
+/// Binds an upstream account from a token the user pasted.
+///
+/// The token is only a grant; the upstream account is resolved by the connector
+/// through its userinfo endpoint, never from this request.
+#[utoipa::path(
+    post,
+    path = "/api/me/bindings/token",
+    tag = "bindings",
+    security(("session" = [])),
+    params(("X-CSRF-Token" = String, Header, description = "CSRF token from GET /api/me.")),
+    request_body = TokenBindingBody,
+    responses(
+        (status = 200, body = TokenBindingView, description = "The token was verified and the binding stored."),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 404, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn bind_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TokenBindingBody>,
+) -> Result<Response, ApiError> {
+    let SessionPrincipal(context) = session_principal(&state, &headers).await?;
+    require_csrf(&state, &context, &headers)?;
+
+    let Some(binding) = state.binding.as_ref() else {
+        return Err(not_configured());
+    };
+    let upstream = body.upstream.trim();
+    if upstream.is_empty() {
+        return Err(invalid_request("upstream is required", Shape::Problem));
+    }
+    if body.token.trim().is_empty() {
+        return Err(invalid_request("token is required", Shape::Problem));
+    }
+
+    let done = binding
+        .import_token(context.user.id, upstream, SecretString::from(body.token))
+        .await
+        .map_err(binding_error)?;
+    Ok(no_store(
+        Json(TokenBindingView {
+            upstream: upstream.to_string(),
+            rebound: done.rebound,
+        })
+        .into_response(),
+    ))
+}
+
 /// Lists the upstreams a user may bind.
 ///
 /// Read-only, so no CSRF: the portal needs this to render a connect action at
@@ -134,6 +203,8 @@ pub(crate) async fn upstreams(
                 .map(|upstream| BindableUpstreamView {
                     id: upstream.id.clone(),
                     display_name: upstream.display_name.clone(),
+                    oauth: upstream.oauth,
+                    token: upstream.token,
                 })
                 .collect(),
         })
@@ -314,6 +385,17 @@ fn binding_error(error: BindingError) -> ApiError {
     match error {
         BindingError::UnknownConnector => invalid_request("unknown connector", Shape::Problem),
         BindingError::FlowNotValid => invalid_request("binding flow is not valid", Shape::Problem),
+        BindingError::OAuthNotConfigured => invalid_request(
+            "this connector does not offer browser authorization",
+            Shape::Problem,
+        ),
+        BindingError::TokenNotSupported => invalid_request(
+            "this connector does not accept a pasted token",
+            Shape::Problem,
+        ),
+        BindingError::InvalidToken => {
+            invalid_request("the token is empty or malformed", Shape::Problem)
+        }
         BindingError::UpstreamRejected(_) | BindingError::InsufficientScope => {
             invalid_request("the upstream refused the authorization", Shape::Problem)
         }

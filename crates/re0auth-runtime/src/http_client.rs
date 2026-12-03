@@ -139,6 +139,26 @@ fn user_agent() -> String {
     format!("re0auth/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Writes connector-declared headers onto a request.
+///
+/// Both halves are re-parsed rather than trusted from the config layer: a name
+/// that is not a valid token and a value carrying `CR`/`LF` are exactly how a
+/// header becomes a second request line. The error names the header, because
+/// "builder error" from `send()` does not.
+fn apply_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &[(String, String)],
+) -> anyhow::Result<reqwest::RequestBuilder> {
+    for (name, value) in headers {
+        let parsed_name = reqwest::header::HeaderName::try_from(name.as_str())
+            .map_err(|_| anyhow::anyhow!("invalid upstream header name {name:?}"))?;
+        let parsed_value = reqwest::header::HeaderValue::try_from(value.as_str())
+            .map_err(|_| anyhow::anyhow!("invalid value for upstream header {name:?}"))?;
+        request = request.header(parsed_name, parsed_value);
+    }
+    Ok(request)
+}
+
 /// Returns the cached client only when it is still pinned to the address the
 /// caller just vetted. A host that moved must rebuild, or the guard would keep
 /// using a connection to an address it no longer vouches for.
@@ -291,6 +311,24 @@ impl GuardedClient {
         token: Option<&str>,
         max_body: usize,
     ) -> anyhow::Result<RawResponse> {
+        self.get_with_bearer_and_headers(url, token, &[], max_body)
+            .await
+    }
+
+    /// GET with a bearer token and connector-declared headers.
+    ///
+    /// The headers arrive already resolved (literal, subject or credential) and
+    /// already validated by [`re0auth_api::connector::HeaderSpec`]. Here they are
+    /// still re-parsed into `HeaderName`/`HeaderValue`, because that is the only
+    /// conversion that cannot be skipped: reqwest would otherwise fail at send
+    /// time with a message that says nothing about which header was wrong.
+    pub async fn get_with_bearer_and_headers(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        headers: &[(String, String)],
+        max_body: usize,
+    ) -> anyhow::Result<RawResponse> {
         let (url, pinned) = self
             .vet(url)
             .await
@@ -302,6 +340,7 @@ impl GuardedClient {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
+        request = apply_headers(request, headers)?;
         let response = request.send().await?;
 
         let status = response.status();
@@ -329,6 +368,18 @@ impl GuardedClient {
         accept: &str,
         max_body: usize,
     ) -> anyhow::Result<RawAssetStream> {
+        self.get_stream_with_bearer_and_headers(url, token, accept, &[], max_body)
+            .await
+    }
+
+    pub async fn get_stream_with_bearer_and_headers(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        accept: &str,
+        headers: &[(String, String)],
+        max_body: usize,
+    ) -> anyhow::Result<RawAssetStream> {
         use futures_util::StreamExt;
 
         let (url, pinned) = self
@@ -340,6 +391,7 @@ impl GuardedClient {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
+        request = apply_headers(request, headers)?;
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
@@ -385,6 +437,18 @@ impl GuardedClient {
         body: &serde_json::Value,
         max_body: usize,
     ) -> anyhow::Result<RawResponse> {
+        self.post_json_raw_with_headers(url, token, &[], body, max_body)
+            .await
+    }
+
+    pub async fn post_json_raw_with_headers(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        headers: &[(String, String)],
+        body: &serde_json::Value,
+        max_body: usize,
+    ) -> anyhow::Result<RawResponse> {
         let (url, pinned) = self
             .vet(url)
             .await
@@ -397,6 +461,7 @@ impl GuardedClient {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
+        request = apply_headers(request, headers)?;
         let response = request.send().await?;
 
         let status = response.status();

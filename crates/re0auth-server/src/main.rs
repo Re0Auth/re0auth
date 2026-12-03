@@ -251,8 +251,18 @@ async fn sync_connectors(cfg: &config::Config, store: &SqliteStore) -> anyhow::R
         let resources = connector
             .resources
             .iter()
-            .map(|resource| resource.to_spec())
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|resource| {
+                let spec = resource.to_spec()?;
+                let headers = connector.resource_header_specs(resource)?;
+                spec.with_headers(headers).map_err(|error| {
+                    anyhow::anyhow!(
+                        "connector {}: resource {}: {error}",
+                        connector.id,
+                        resource.name
+                    )
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         store
             .connectors()
             .upsert(
@@ -314,8 +324,18 @@ fn connector_endpoints(
         let resources = connector
             .resources
             .iter()
-            .map(|resource| resource.to_spec())
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|resource| {
+                let spec = resource.to_spec()?;
+                let headers = connector.resource_header_specs(resource)?;
+                spec.with_headers(headers).map_err(|error| {
+                    anyhow::anyhow!(
+                        "connector {}: resource {}: {error}",
+                        connector.id,
+                        resource.name
+                    )
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         endpoints.push(re0auth_api::connector::ConnectorEndpoint {
             id: re0auth_app::gateway::connector_id_for_name(&connector.id),
             name: connector.id.clone(),
@@ -486,14 +506,24 @@ fn build_binding(
     cache: Arc<dyn re0auth_api::cache::Cache>,
 ) -> anyhow::Result<BuiltBinding> {
     let mut configs = std::collections::HashMap::new();
+    let mut token_configs = std::collections::HashMap::new();
     for connector in &cfg.connectors {
-        let Some(oauth) = &connector.oauth else {
-            continue;
-        };
-        let (id, oauth) = binding_config(&connector.id, oauth)?;
-        configs.insert(id, oauth);
+        if let Some(oauth) = &connector.oauth {
+            let (id, oauth) = binding_config(&connector.id, oauth)?;
+            configs.insert(id, oauth);
+        }
+        if let Some(token) = &connector.token {
+            token_configs.insert(
+                connector.id.clone(),
+                re0auth_connectors::oauth::ConnectorTokenConfig {
+                    userinfo_endpoint: token.userinfo_endpoint.clone(),
+                    subject_field: token.subject_field.clone(),
+                    revocation_endpoint: token.revocation_endpoint.clone(),
+                },
+            );
+        }
     }
-    if configs.is_empty() {
+    if configs.is_empty() && token_configs.is_empty() {
         return Ok((None, None));
     }
 
@@ -502,17 +532,20 @@ fn build_binding(
     let mut bindable: Vec<re0auth_app::binding::BindableUpstream> = cfg
         .connectors
         .iter()
-        .filter(|connector| connector.oauth.is_some())
+        .filter(|connector| connector.oauth.is_some() || connector.token.is_some())
         .map(|connector| re0auth_app::binding::BindableUpstream {
             id: connector.id.clone(),
             display_name: connector.effective_display_name().to_string(),
+            oauth: connector.oauth.is_some(),
+            token: connector.token.is_some(),
         })
         .collect();
     bindable.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let auth = Arc::new(re0auth_connectors::oauth::ConfiguredConnectorAuth::new(
-        clients, configs,
-    ));
+    let auth = Arc::new(
+        re0auth_connectors::oauth::ConfiguredConnectorAuth::new(clients, configs)
+            .with_token_configs(token_configs),
+    );
     let refresh: Arc<dyn re0auth_api::connector::ConnectorRefresh> = auth.clone();
     let binding = BindingService::new(
         store,

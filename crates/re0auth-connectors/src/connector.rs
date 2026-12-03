@@ -18,8 +18,9 @@ use url::Url;
 
 use re0auth_api::connector::{
     AssetStream, BodyValue, ConnectorBroker, ConnectorEndpoint, ConnectorRegistry, EgressPolicy,
-    InflightBudget, ParamLocation, ResourceMethod, ResourceRequest, ResourceSpec, ResponseKind,
-    UnlimitedInflight, UpstreamError, UpstreamPayload, ValidatedParamValue,
+    HeaderValue, InflightBudget, ParamLocation, ResourceMethod, ResourceRequest, ResourceSpec,
+    ResponseKind, UnlimitedInflight, UpstreamError, UpstreamPayload, ValidatedParamValue,
+    validate_header_value,
 };
 use re0auth_api::{ConnectorId, Re0Error, Re0Result, SecretString};
 
@@ -198,11 +199,13 @@ impl ConnectorBroker for HttpBroker {
             .ok_or(UpstreamError::Overloaded)?;
 
         let http = self.clients.get(endpoint)?;
+        let headers = build_headers(spec, &resource.subject, sub_token.expose_secret())?;
         let response = match spec.method {
             ResourceMethod::Get => {
-                http.get_with_bearer(
+                http.get_with_bearer_and_headers(
                     &url,
                     (!spec.shared).then(|| sub_token.expose_secret()),
+                    &headers,
                     self.max_body,
                 )
                 .await
@@ -222,7 +225,8 @@ impl ConnectorBroker for HttpBroker {
                 } else {
                     Some(sub_token.expose_secret())
                 };
-                http.post_json_raw(&url, bearer, &body, self.max_body).await
+                http.post_json_raw_with_headers(&url, bearer, &headers, &body, self.max_body)
+                    .await
             }
         }
         .map_err(|error| map_transport_error(&error))?;
@@ -277,8 +281,9 @@ impl ConnectorBroker for HttpBroker {
             .ok_or(UpstreamError::Overloaded)?;
         let http = self.clients.get(endpoint)?;
         let bearer = (!spec.shared).then(|| sub_token.expose_secret());
+        let headers = build_headers(spec, &resource.subject, sub_token.expose_secret())?;
         let response = http
-            .get_stream_with_bearer(&url, bearer, accept, max_body)
+            .get_stream_with_bearer_and_headers(&url, bearer, accept, &headers, max_body)
             .await
             .map_err(|error| map_transport_error(&error))?;
         let body = response
@@ -293,6 +298,35 @@ impl ConnectorBroker for HttpBroker {
             body,
         })
     }
+}
+
+/// Resolves the declared headers into wire pairs.
+///
+/// A value derived from the subject or the credential must be non-empty: an
+/// empty one would reach the upstream as "header present but blank", which is
+/// indistinguishable from a wrong key and much harder to diagnose. A literal is
+/// allowed to be empty only if config asked for it explicitly.
+fn build_headers(
+    spec: &ResourceSpec,
+    subject: &str,
+    credential: &str,
+) -> Result<Vec<(String, String)>, UpstreamError> {
+    let mut headers = Vec::with_capacity(spec.headers.len());
+    for header in &spec.headers {
+        let (value, derived) = match &header.value {
+            HeaderValue::Literal(value) => (value.clone(), false),
+            HeaderValue::Subject => (subject.to_string(), true),
+            HeaderValue::Credential => (credential.to_string(), true),
+        };
+        if derived && value.is_empty() {
+            return Err(UpstreamError::Rejected);
+        }
+        if validate_header_value(&value).is_err() {
+            return Err(UpstreamError::Rejected);
+        }
+        headers.push((header.name.clone(), value));
+    }
+    Ok(headers)
 }
 
 fn build_body(
@@ -601,10 +635,13 @@ pub(crate) fn map_transport_error(error: &anyhow::Error) -> UpstreamError {
 
 #[cfg(test)]
 mod tests {
+    mod header_tests;
+
     use super::*;
     use re0auth_api::connector::BodyField;
     use re0auth_api::connector::FaultClass;
     use re0auth_api::connector::ResourceSpec;
+    use re0auth_api::connector::{HeaderSpec, HeaderValue};
     use re0auth_api::connector::{ParamKind, ParamLocation, ParamSpec};
 
     fn interpolate(

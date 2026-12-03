@@ -25,6 +25,12 @@ pub struct ConnectorConfig {
     pub expose_in_openapi: bool,
     #[serde(default)]
     pub resources: Vec<ResourceConfig>,
+    /// Headers every request to this connector carries, e.g. `X-API-Key`.
+    ///
+    /// Applied to each resource's spec at load, so the broker reads one list per
+    /// resource rather than a connector lookup per fetch.
+    #[serde(default)]
+    pub headers: Vec<HeaderConfig>,
     /// Endpoints used to bind a user to this upstream (INV-BIND-03).
     ///
     /// Absent means the connector is read-only here: it serves data for bindings
@@ -32,6 +38,12 @@ pub struct ConnectorConfig {
     /// user can start a flow.
     #[serde(default)]
     pub oauth: Option<ConnectorOAuthConfig>,
+    /// Optional: lets a signed-in user paste an upstream token.
+    ///
+    /// Requires a userinfo endpoint so the subject comes from the upstream,
+    /// never from the request.
+    #[serde(default)]
+    pub token: Option<ConnectorTokenConfig>,
 }
 
 impl ConnectorConfig {
@@ -47,6 +59,101 @@ impl ConnectorConfig {
         } else {
             EgressPolicy::Public
         }
+    }
+
+    /// Resolves every declared header, reading a secret file when one is named.
+    ///
+    /// Returns an owned list because it is cloned onto each resource's spec at
+    /// startup; a shared reference would tie the registry's lifetime to config
+    /// parsing and complicate reload-free restarts for no gain.
+    pub fn header_specs(&self) -> anyhow::Result<Vec<re0auth_api::connector::HeaderSpec>> {
+        self.headers.iter().map(HeaderConfig::to_spec).collect()
+    }
+
+    /// The headers one resource's requests carry: connector defaults, overridden
+    /// by resource entries of the same name.
+    ///
+    /// Merged by name into a `BTreeMap` so the wire order is stable and a name
+    /// appears once, which is what makes "which value is in effect" answerable
+    /// from the config alone.
+    pub fn resource_header_specs(
+        &self,
+        resource: &ResourceConfig,
+    ) -> anyhow::Result<Vec<re0auth_api::connector::HeaderSpec>> {
+        let mut merged: std::collections::BTreeMap<String, re0auth_api::connector::HeaderSpec> =
+            std::collections::BTreeMap::new();
+        for header in self.header_specs()? {
+            merged.insert(header.name.clone(), header);
+        }
+        for header in resource.header_specs()? {
+            merged.insert(header.name.clone(), header);
+        }
+        Ok(merged.into_values().collect())
+    }
+}
+
+/// One upstream header, e.g. `X-API-Key` or `X-User-Id`.
+///
+/// `value` uses the same placeholders as a path or body template
+/// (`{subject}`, `{credential}`), so a per-account header needs no new syntax.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderConfig {
+    /// Lowercase header name, e.g. `x-api-key`.
+    pub name: String,
+    /// A placeholder or a literal; mutually exclusive with `value_file`.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// File holding the value, so an API key never sits in the config file.
+    #[serde(default)]
+    pub value_file: Option<String>,
+}
+
+impl std::fmt::Debug for HeaderConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HeaderConfig")
+            .field("name", &self.name)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .field("value_file", &self.value_file)
+            .finish()
+    }
+}
+
+impl HeaderConfig {
+    fn to_spec(&self) -> anyhow::Result<re0auth_api::connector::HeaderSpec> {
+        use re0auth_api::connector::{HeaderSpec, HeaderValue};
+
+        let raw = match (&self.value, &self.value_file) {
+            (Some(_), Some(_)) => anyhow::bail!(
+                "connector header {}: set value or value_file, not both",
+                self.name
+            ),
+            (Some(value), None) => value.clone(),
+            (None, Some(path)) => {
+                let raw = std::fs::read_to_string(path).map_err(|error| {
+                    anyhow::anyhow!(
+                        "connector header {}: value_file {path:?}: {error}",
+                        self.name
+                    )
+                })?;
+                // 只剥末尾换行，密钥其余字符原样发送。
+                let trimmed = raw.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    anyhow::bail!(
+                        "connector header {}: value_file {path:?} is empty",
+                        self.name
+                    );
+                }
+                trimmed.to_string()
+            }
+            (None, None) => anyhow::bail!(
+                "connector header {}: value or value_file is required",
+                self.name
+            ),
+        };
+        HeaderSpec::new(self.name.clone(), HeaderValue::parse(&raw))
+            .map_err(|error| anyhow::anyhow!("connector header {}: {error}", self.name))
     }
 }
 
@@ -92,6 +199,23 @@ pub struct ConnectorOAuthConfig {
     pub revocation_endpoint: Option<String>,
 }
 
+/// How a connector verifies a token the user pasted.
+///
+/// Kept separate from [`ConnectorOAuthConfig`]: an API-key upstream has no
+/// authorization endpoint and no client secret, but it can still answer a
+/// userinfo request for the token.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorTokenConfig {
+    /// Where the upstream account is read for a supplied token.
+    pub userinfo_endpoint: String,
+    /// Flat field in the userinfo document that names the account.
+    pub subject_field: String,
+    /// Optional: where the upstream invalidates the token on unbind.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ResourceConfig {
     /// Name used in `/api/v1/upstreams/{id}/{name}`.
@@ -120,6 +244,13 @@ pub struct ResourceConfig {
     /// Declared downstream query parameters, validated and mapped upstream.
     #[serde(default)]
     pub params: Vec<ParamConfig>,
+    /// Headers for this resource only; a name already declared on the connector
+    /// is replaced, not duplicated.
+    ///
+    /// Needed because a connector can mix shared resources (no binding, so no
+    /// subject) with per-account ones: only the latter may carry `{subject}`.
+    #[serde(default)]
+    pub headers: Vec<HeaderConfig>,
     #[serde(default)]
     pub response: Option<String>,
     #[serde(default)]
@@ -215,6 +346,11 @@ impl ViewConfig {
 }
 
 impl ResourceConfig {
+    /// Resolves this resource's own headers.
+    pub fn header_specs(&self) -> anyhow::Result<Vec<re0auth_api::connector::HeaderSpec>> {
+        self.headers.iter().map(HeaderConfig::to_spec).collect()
+    }
+
     /// Turns the config entry into a validated [`ResourceSpec`].
     ///
     /// One conversion used by both `--check-config` and startup, so a file that
@@ -863,6 +999,43 @@ pub(super) fn validate_connector_oauth(
             "{label}.revocation_endpoint must be an https URL \
              (http only for loopback with connector allow_loopback): {endpoint}"
         );
+    }
+    Ok(())
+}
+
+/// Checks the token-import endpoints of one connector.
+pub(super) fn validate_connector_token(
+    connector: &ConnectorConfig,
+    token: &ConnectorTokenConfig,
+) -> anyhow::Result<()> {
+    let label = format!("connector {}.token", connector.id);
+    if token.userinfo_endpoint.trim().is_empty() {
+        anyhow::bail!("{label}.userinfo_endpoint is required");
+    }
+    if token.subject_field.trim().is_empty() {
+        anyhow::bail!("{label}.subject_field is required");
+    }
+    if !token
+        .subject_field
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || token.subject_field.len() > 64
+    {
+        anyhow::bail!(
+            "{label}.subject_field must be a flat field name \
+             ([A-Za-z0-9_-], at most 64 chars): got {:?}",
+            token.subject_field
+        );
+    }
+    for endpoint in
+        std::iter::once(&token.userinfo_endpoint).chain(token.revocation_endpoint.iter())
+    {
+        if !is_https_or_local_http(endpoint, connector.allow_loopback) {
+            anyhow::bail!(
+                "{label} endpoints must be https URLs \
+                 (http only for loopback with connector allow_loopback): {endpoint}"
+            );
+        }
     }
     Ok(())
 }

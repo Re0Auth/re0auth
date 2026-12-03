@@ -23,6 +23,7 @@
 		meSchema,
 		openLogin,
 		readQuery,
+		tokenBindingSchema,
 		type Authorization,
 		type BindableUpstream,
 		type Binding,
@@ -42,6 +43,10 @@
 	let deletingAccount = $state(false);
 	let confirmName = $state('');
 	let identityJustAdded = $state(false);
+	let tokenUpstream = $state("");
+	let tokenValue = $state("");
+	let tokenBusy = $state("");
+	let tokenNotice = $state("");
 	let loading = $state(true);
 	let error = $state('');
 	let revoking = $state('');
@@ -203,6 +208,29 @@
 			}
 			error = describeError(cause);
 			attaching = false;
+		}
+	}
+
+	async function bindToken(upstream: string): Promise<void> {
+		if (tokenBusy) return;
+		tokenBusy = upstream;
+		error = '';
+		tokenNotice = '';
+		try {
+			await apiPost('/api/me/bindings/token', { upstream, token: tokenValue }, tokenBindingSchema);
+			tokenNotice = copy.account.tokenBound;
+			tokenUpstream = '';
+			tokenValue = '';
+			bindings = await apiGet('/api/me/bindings', bindingsSchema);
+		} catch (cause) {
+			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
+				openLogin(currentLocation());
+				return;
+			}
+			error = describeError(cause);
+		} finally {
+			tokenBusy = '';
+			tokenValue = '';
 		}
 	}
 
@@ -482,19 +510,67 @@
 							</div>
 							<p class="meta">{copy.account.notConnected}</p>
 						</div>
-						<Button
-							variant="outline"
-							class="h-9 shrink-0 rounded-sm px-3 text-sm"
-							type="button"
-							disabled={connecting === upstream.id}
-							aria-label={copy.account.connectLabel(upstream.display_name)}
-							onclick={() => connect(upstream.id)}
-						>
-							<Plus size={15} aria-hidden="true" />
-							{copy.account.connect}
-						</Button>
+						{#if upstream.oauth}
+							<Button
+								variant="outline"
+								class="h-9 shrink-0 rounded-sm px-3 text-sm"
+								type="button"
+								disabled={connecting === upstream.id}
+								aria-label={copy.account.connectLabel(upstream.display_name)}
+								onclick={() => connect(upstream.id)}
+							>
+								<Plus size={15} aria-hidden="true" />
+								{copy.account.connect}
+							</Button>
+						{/if}
+						{#if upstream.token}
+							<Button
+								variant="outline"
+								class="h-9 shrink-0 rounded-sm px-3 text-sm"
+								type="button"
+								onclick={() => {
+									tokenUpstream = upstream.id;
+									tokenValue = '';
+								}}
+							>
+								{copy.account.tokenPaste}
+							</Button>
+						{/if}
 					</article>
 				{/each}
+			</div>
+		{/if}
+		{#if tokenNotice}
+			<Alert class="mt-4 rounded-md">
+				<ShieldCheck />
+				<AlertDescription>{tokenNotice}</AlertDescription>
+			</Alert>
+		{/if}
+		{#if tokenUpstream}
+			<div class="auth-row">
+				<div class="auth-row-main">
+					<label class="meta" for="upstream-token">
+						{copy.account.tokenLabel(upstreamLabel(tokenUpstream))}
+					</label>
+					<Input
+						id="upstream-token"
+						type="password"
+						class="mt-2"
+						bind:value={tokenValue}
+						autocomplete="off"
+						placeholder={copy.account.tokenPlaceholder}
+					/>
+					<p class="meta">{copy.account.tokenHint}</p>
+				</div>
+				<Button
+					variant="outline"
+					class="h-9 shrink-0 rounded-sm px-3 text-sm"
+					type="button"
+					disabled={!tokenValue.trim() || tokenBusy === tokenUpstream}
+					onclick={() => bindToken(tokenUpstream)}
+				>
+					{copy.account.tokenSubmit}
+				</Button>
 			</div>
 		{/if}
 	</section>

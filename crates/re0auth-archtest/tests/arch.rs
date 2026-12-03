@@ -116,6 +116,7 @@ const COMPOSITION_ROOT_MODULES: &[&str] = &[
     // Unit tests for private config parsing; no routing or policy lives here.
     "crates/re0auth-server/src/config/tests.rs",
     "crates/re0auth-server/src/config/tests/resource_body.rs",
+    "crates/re0auth-server/src/config/tests/headers.rs",
     // 连接器配置域与校验；无路由与策略。
     "crates/re0auth-server/src/config/connector.rs",
     "crates/re0auth-server/src/config_env.rs",
@@ -2998,6 +2999,8 @@ fn protected_routes_declare_their_actual_identity_entry() {
                 assert_eq!(name, "begin");
             } else if route.path == "/api/me/bindings/callback" {
                 assert_eq!(name, "complete");
+            } else if route.path == "/api/me/bindings/token" {
+                assert_eq!(name, "bind_token");
             } else if route.path == "/api/me/identities/begin" {
                 assert_eq!(name, "begin_identity_attach");
             } else if SESSION_HANDLERS.contains(&name.as_str()) {

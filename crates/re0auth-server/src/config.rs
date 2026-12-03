@@ -6,8 +6,8 @@ use figment::providers::{Env, Format, Toml};
 use re0auth_adapters::storage::{DatabaseOptions, SqliteSynchronous};
 use serde::Deserialize;
 
-use connector::validate_connector_oauth;
 pub use connector::{ConnectorConfig, ConnectorOAuthConfig};
+use connector::{validate_connector_oauth, validate_connector_token};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -934,10 +934,25 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
                 connector.id
             );
         }
+        // 头名与密钥文件在启动前校验，避免第一次取数才发现配置错。
+        connector
+            .header_specs()
+            .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
         for resource in &connector.resources {
             let spec = resource
                 .to_spec()
                 .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
+            let headers = connector
+                .resource_header_specs(resource)
+                .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
+            if spec.shared && headers.iter().any(|header| header.value.is_derived()) {
+                anyhow::bail!(
+                    "connector {} resource {}: a shared resource has no binding, \
+                     so it cannot send {{subject}} or {{credential}} headers",
+                    connector.id,
+                    resource.name
+                );
+            }
             if let Some(max_bytes) = spec.max_bytes
                 && (max_bytes == 0 || max_bytes > cfg.limits.upstream_response_bytes)
             {
@@ -951,6 +966,9 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
         }
         if let Some(oauth) = &connector.oauth {
             validate_connector_oauth(connector, oauth)?;
+        }
+        if let Some(token) = &connector.token {
+            validate_connector_token(connector, token)?;
         }
     }
     Ok(())

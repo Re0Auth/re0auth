@@ -698,6 +698,81 @@
         ]
       }
     },
+    "/api/me/bindings/token": {
+      "post": {
+        "tags": [
+          "bindings"
+        ],
+        "summary": "Binds an upstream account from a token the user pasted.",
+        "description": "The token is only a grant; the upstream account is resolved by the connector\nthrough its userinfo endpoint, never from this request.",
+        "operationId": "bind_token",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenBindingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The token was verified and the binding stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenBindingView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/me/bindings/upstreams": {
       "get": {
         "tags": [
@@ -3555,7 +3630,9 @@
         "description": "One connectable upstream: `id` is the key, `display_name` is the label.",
         "required": [
           "id",
-          "display_name"
+          "display_name",
+          "oauth",
+          "token"
         ],
         "properties": {
           "display_name": {
@@ -3563,6 +3640,12 @@
           },
           "id": {
             "type": "string"
+          },
+          "oauth": {
+            "type": "boolean"
+          },
+          "token": {
+            "type": "boolean"
           }
         }
       },
@@ -8217,6 +8300,38 @@
             "type": "string"
           },
           "secret": {
+            "type": "string"
+          }
+        }
+      },
+      "TokenBindingBody": {
+        "type": "object",
+        "description": "The body of a pasted-token bind.\n\nDeliberately no `Debug`: the token must never be formatted into a log line or\na panic message.",
+        "required": [
+          "upstream",
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "TokenBindingView": {
+        "type": "object",
+        "description": "A completed pasted-token bind.",
+        "required": [
+          "upstream",
+          "rebound"
+        ],
+        "properties": {
+          "rebound": {
+            "type": "boolean"
+          },
+          "upstream": {
             "type": "string"
           }
         }

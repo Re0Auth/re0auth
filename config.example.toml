@@ -210,6 +210,17 @@ inbound_body_bytes = 1048576
 # 私有网、链路本地与回环 connector 始终不公开。
 # expose_in_openapi = true
 #
+# 可选：每个请求都要带的上游请求头。连接器级头对所有资源生效；
+# 资源级同名头会覆盖连接器级。头名必须是小写 token，authorization、
+# host、content-length 等传输/凭据头禁止声明。
+# value 支持 {subject} 与 {credential}；密钥建议写 value_file。
+# [[connectors.headers]]
+# name = "x-api-key"
+# value_file = "data/secrets/upstream-api-key"
+# [[connectors.headers]]
+# name = "x-user-id"
+# value = "{subject}"
+#
 # [[connectors.resources]]
 # name = "scores"
 # path = "/v1/scores/{subject}"
@@ -318,10 +329,19 @@ inbound_body_bytes = 1048576
 # scopes = ["read"]
 # 必填：交换完凭据后，去哪里读「这个凭据属于哪个上游账号」。
 # 少了它，绑定照样存得下，但网关无法寻址——每次读取都要带 subject，
-# 而这个值只能由上游给出。`subject_field` 只能是 id / openid / login / name。
+# 而这个值只能由上游给出。`subject_field` 是 userinfo 文档里的扁平字段名。
 # userinfo_endpoint = "https://api.example.com/oauth/userinfo"
 # subject_field = "id"
 # 可选：解绑时通知上游作废凭据（RFC 7009 风格）。不配则凭据留到过期。
+# revocation_endpoint = "https://api.example.com/oauth/revoke"
+#
+# 可选：允许已登录用户在 /account 粘贴 API Key / token 绑定。
+# 服务端会用这个令牌请求 userinfo，从上游响应里的 subject_field 取账号；
+# 不接收用户密码。与 [connectors.oauth] 可以同时存在。
+# [connectors.token]
+# userinfo_endpoint = "https://api.example.com/oauth/userinfo"
+# subject_field = "id"
+# 可选：解绑时通知上游作废令牌。
 # revocation_endpoint = "https://api.example.com/oauth/revoke"
 #
 # PhiHub + Re0Auth 委托（ADR-0045）：授权页在 PhiHub Web，token 端点走

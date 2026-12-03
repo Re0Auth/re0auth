@@ -27,6 +27,12 @@ pub struct ResourceSpec {
     pub body: Vec<BodyField>,
     /// Server-generated JSON document interpolated recursively at build time.
     pub raw_body: Option<serde_json::Value>,
+    /// Headers the broker adds to every upstream request for this resource.
+    ///
+    /// Empty means the request carries only what the transport needs. A
+    /// connector-wide header (an API key, a tenant header) is applied to every
+    /// resource of that connector at config load, not here per request.
+    pub headers: Vec<HeaderSpec>,
     /// Whether the broker may retry this resource once retries exist (F-4).
     ///
     /// Reads are idempotent; a `Post` that changes state must leave this
@@ -251,6 +257,163 @@ impl<'de> serde::Deserialize<'de> for BodyValue {
     }
 }
 
+/// Header names a connector may never set.
+///
+/// Two different reasons, one list. `host`, `content-length`, `connection`,
+/// `transfer-encoding`, `te`, `trailer`, `upgrade`, `keep-alive`,
+/// `proxy-connection` and `expect` describe the message itself: letting config
+/// set them would let a connector disagree with the transport about framing.
+/// `authorization`, `proxy-authorization` and `cookie` already belong to the
+/// credential path, and a second writer would silently drop the first.
+const FORBIDDEN_HEADERS: [&str; 13] = [
+    "authorization",
+    "connection",
+    "content-length",
+    "cookie",
+    "expect",
+    "host",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// One header the broker sets on the upstream request.
+///
+/// Headers are a smuggling surface: the name is restricted to a lowercase token
+/// and the resolved value is rejected if it could split the message. `Debug` is
+/// hand-written because a literal value is where an API key ends up.
+#[derive(Clone, Eq, PartialEq)]
+pub struct HeaderSpec {
+    pub name: String,
+    pub value: HeaderValue,
+}
+
+impl std::fmt::Debug for HeaderSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HeaderSpec")
+            .field("name", &self.name)
+            .field("value", &self.value)
+            .finish()
+    }
+}
+
+impl HeaderSpec {
+    /// Rejects a name that could change how the message is parsed.
+    pub fn new(name: impl Into<String>, value: HeaderValue) -> Re0Result<Self> {
+        let name = name.into();
+        validate_header_name(&name)
+            .map_err(|reason| crate::Re0Error::Internal(format!("header {name:?}: {reason}")))?;
+        if let HeaderValue::Literal(raw) = &value {
+            // `{credential}` and `{subject}` are the only brace-bearing values we
+            // understand. A literal like `Bearer {credential}` would start fine and
+            // fail on every request, so it is refused at load instead.
+            if raw.contains('{') || raw.contains('}') {
+                return Err(crate::Re0Error::Internal(format!(
+                    "header {name:?}: literals must not contain braces; \
+                     use {{subject}} or {{credential}}"
+                )));
+            }
+            validate_header_value(raw).map_err(|reason| {
+                crate::Re0Error::Internal(format!("header {name:?}: {reason}"))
+            })?;
+        }
+        Ok(Self { name, value })
+    }
+}
+
+/// Where one header value comes from.
+#[derive(Clone, Eq, PartialEq)]
+pub enum HeaderValue {
+    /// A fixed value from config, e.g. a tenant name.
+    Literal(String),
+    /// The binding's upstream user id — the same value `{subject}` names.
+    Subject,
+    /// The binding's stored upstream credential.
+    Credential,
+}
+
+/// Literals are where an API key ends up, so they are never printed.
+impl std::fmt::Debug for HeaderValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Literal(_) => formatter.write_str("Literal(<redacted>)"),
+            Self::Subject => formatter.write_str("Subject"),
+            Self::Credential => formatter.write_str("Credential"),
+        }
+    }
+}
+
+impl HeaderValue {
+    /// `{subject}` and `{credential}` are the placeholders the body and path
+    /// already use; anything else is a literal.
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "{subject}" => Self::Subject,
+            "{credential}" => Self::Credential,
+            other => Self::Literal(other.to_string()),
+        }
+    }
+
+    #[must_use]
+    pub fn as_token(&self) -> String {
+        match self {
+            Self::Literal(value) => value.clone(),
+            Self::Subject => "{subject}".to_string(),
+            Self::Credential => "{credential}".to_string(),
+        }
+    }
+
+    /// Whether the value comes from the binding rather than from config.
+    #[must_use]
+    pub fn is_derived(&self) -> bool {
+        !matches!(self, Self::Literal(_))
+    }
+}
+
+/// A header name must be a lowercase token and not one of [`FORBIDDEN_HEADERS`].
+fn validate_header_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("name is empty".to_string());
+    }
+    if name.len() > 64 {
+        return Err("name is longer than 64 bytes".to_string());
+    }
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err("name must be lowercase ASCII letters, digits or '-'".to_string());
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Err("name must not start or end with '-'".to_string());
+    }
+    if FORBIDDEN_HEADERS.contains(&name) {
+        return Err("name is reserved by the transport or the credential path".to_string());
+    }
+    Ok(())
+}
+
+/// A header value must survive being written to a socket as one line.
+///
+/// Frame characters (`CR`, `LF`, `NUL`) are how a value would smuggle a second
+/// header, so they are rejected rather than stripped: a caller that sent them is
+/// wrong, and silently repairing it would hide the attempt.
+pub fn validate_header_value(value: &str) -> Result<(), String> {
+    if value.len() > 4096 {
+        return Err("value is longer than 4096 bytes".to_string());
+    }
+    if value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err("value contains a control character".to_string());
+    }
+    Ok(())
+}
+
 impl ResourceSpec {
     /// Rejects anything that could change the request target.
     ///
@@ -273,6 +436,7 @@ impl ResourceSpec {
             method: ResourceMethod::Get,
             body: Vec::new(),
             raw_body: None,
+            headers: Vec::new(),
             idempotent: true,
             view: None,
             params: Vec::new(),
@@ -281,6 +445,26 @@ impl ResourceSpec {
             max_bytes: None,
             shared: false,
         })
+    }
+
+    /// Attaches the headers every request for this resource carries.
+    ///
+    /// Duplicate names are refused: two entries for one header would make the
+    /// wire value depend on order, and a later one silently winning is exactly
+    /// the kind of "which one is in effect" question this project removes.
+    pub fn with_headers(mut self, headers: Vec<HeaderSpec>) -> Re0Result<Self> {
+        let mut seen = std::collections::BTreeSet::new();
+        for header in &headers {
+            HeaderSpec::new(header.name.clone(), header.value.clone())?;
+            if !seen.insert(header.name.as_str()) {
+                return Err(crate::Re0Error::Internal(format!(
+                    "resource {}: duplicate header {:?}",
+                    self.name, header.name
+                )));
+            }
+        }
+        self.headers = headers;
+        Ok(self)
     }
 
     /// Attaches the declarative view used by the normalized endpoint.
@@ -860,6 +1044,19 @@ pub trait ConnectorAuth: Send + Sync {
         pkce_verifier: Option<&str>,
     ) -> Result<ExchangedCredential, UpstreamError>;
 
+    /// Imports a token the user pasted, after asking the upstream who it names.
+    ///
+    /// Defaults to refusing: a connector that cannot verify the token's owner
+    /// must not let a caller choose its own upstream subject. Implementations
+    /// must derive the subject from the upstream, never from the request.
+    async fn import_token(
+        &self,
+        _endpoint: &ConnectorEndpoint,
+        _credential: SecretString,
+    ) -> Result<ExchangedCredential, UpstreamError> {
+        Err(UpstreamError::Rejected)
+    }
+
     /// Tells the upstream to invalidate a credential we are dropping.
     ///
     /// Best effort by contract: a connector without a revocation endpoint, or an
@@ -1112,5 +1309,87 @@ mod tests {
             .expect("spec")
             .with_params(vec![path_parameter("other")]);
         assert!(missing.is_err());
+    }
+
+    fn header(name: &str, value: &str) -> HeaderSpec {
+        HeaderSpec::new(name, HeaderValue::Literal(value.to_string())).expect("header")
+    }
+
+    #[test]
+    fn header_names_are_lowercase_tokens_and_reserved_names_are_refused() {
+        assert!(HeaderSpec::new("x-api-key", HeaderValue::Literal("k".to_string())).is_ok());
+        for bad in [
+            "X-Api-Key",
+            "x api key",
+            "",
+            "x_api",
+            "-x",
+            "x-",
+            "authorization",
+            "host",
+            "content-length",
+            "cookie",
+            "transfer-encoding",
+        ] {
+            assert!(
+                HeaderSpec::new(bad, HeaderValue::Literal("v".to_string())).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_header_value_may_not_smuggle_a_second_header() {
+        for bad in ["a\r\nx-evil: 1", "a\nb", "a\0b", "a\u{7f}b"] {
+            assert!(
+                HeaderSpec::new("x-a", HeaderValue::Literal(bad.to_string())).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        assert!(HeaderSpec::new("x-a", HeaderValue::Literal(String::new())).is_ok());
+        assert!(validate_header_value("Ain Soph Aur").is_ok());
+    }
+
+    #[test]
+    fn header_placeholders_reuse_the_body_convention() {
+        assert_eq!(HeaderValue::parse("{subject}"), HeaderValue::Subject);
+        assert_eq!(HeaderValue::parse("{credential}"), HeaderValue::Credential);
+        assert_eq!(
+            HeaderValue::parse("arc"),
+            HeaderValue::Literal("arc".to_string())
+        );
+        assert_eq!(HeaderValue::Subject.as_token(), "{subject}");
+    }
+
+    #[test]
+    fn a_literal_with_braces_is_refused_instead_of_sent_verbatim() {
+        for bad in ["Bearer {credential}", "prefix-{subject}", "{unknown}"] {
+            assert!(
+                HeaderSpec::new("x-a", HeaderValue::parse(bad)).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resource_refuses_two_headers_with_the_same_name() {
+        let duplicate = ResourceSpec::new("me", "/v1/me")
+            .expect("spec")
+            .with_headers(vec![header("x-a", "1"), header("x-a", "2")]);
+        assert!(duplicate.is_err(), "a later value must not silently win");
+
+        let one = ResourceSpec::new("me", "/v1/me")
+            .expect("spec")
+            .with_headers(vec![header("x-api-key", "k")])
+            .expect("one header");
+        assert_eq!(one.headers.len(), 1);
+    }
+
+    #[test]
+    fn a_header_literal_never_reaches_debug_output() {
+        let spec = header("x-api-key", "super-secret");
+        let rendered = format!("{spec:?}");
+        assert!(!rendered.contains("super-secret"), "got {rendered}");
+        assert!(rendered.contains("x-api-key"));
     }
 }

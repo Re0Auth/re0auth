@@ -169,7 +169,9 @@ fn asset_max_bytes_is_capped_by_the_global_response_limit() {
         allow_loopback: false,
         expose_in_openapi: true,
         resources: vec![resource],
+        headers: Vec::new(),
         oauth: None,
+        token: None,
     }];
     let error = validate(&cfg).expect_err("per-resource cap exceeds global cap");
     assert!(error.to_string().contains("max_bytes"), "{error}");

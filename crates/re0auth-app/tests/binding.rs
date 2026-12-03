@@ -86,6 +86,8 @@ struct RecordingAuth {
     revoked: std::sync::Mutex<Vec<String>>,
     /// Simulates an upstream that cannot be reached during a cascade.
     fail_revoke: bool,
+    /// Simulates an upstream that cannot verify a pasted token.
+    token_error: bool,
 }
 
 impl RecordingAuth {
@@ -95,6 +97,7 @@ impl RecordingAuth {
             exchange_error: None,
             revoked: std::sync::Mutex::new(Vec::new()),
             fail_revoke: false,
+            token_error: false,
         }
     }
 
@@ -104,6 +107,7 @@ impl RecordingAuth {
             exchange_error: None,
             revoked: std::sync::Mutex::new(Vec::new()),
             fail_revoke: true,
+            token_error: false,
         }
     }
 
@@ -113,6 +117,17 @@ impl RecordingAuth {
             exchange_error: Some("code expired"),
             revoked: std::sync::Mutex::new(Vec::new()),
             fail_revoke: false,
+            token_error: false,
+        }
+    }
+
+    fn token_rejecting() -> Self {
+        Self {
+            last_challenge: std::sync::Mutex::new(None),
+            exchange_error: None,
+            revoked: std::sync::Mutex::new(Vec::new()),
+            fail_revoke: false,
+            token_error: true,
         }
     }
 
@@ -156,6 +171,23 @@ impl ConnectorAuth for RecordingAuth {
             // Deliberately not the local user id: this is the value the gateway
             // will address every later read by, and a test that reused the local
             // id would pass on the old defect.
+            subject: UPSTREAM_SUBJECT.to_string(),
+        })
+    }
+
+    async fn import_token(
+        &self,
+        _endpoint: &ConnectorEndpoint,
+        credential: SecretString,
+    ) -> Result<ExchangedCredential, UpstreamError> {
+        if self.token_error {
+            return Err(UpstreamError::Rejected);
+        }
+        Ok(ExchangedCredential {
+            credential,
+            refresh_token: None,
+            expires_in: None,
+            refresh_expires_in: None,
             subject: UPSTREAM_SUBJECT.to_string(),
         })
     }
@@ -261,6 +293,8 @@ fn the_service_reports_what_can_be_bound() {
     .with_bindable_upstreams(vec![re0auth_app::binding::BindableUpstream {
         id: "phigros".to_string(),
         display_name: "Phigros Query".to_string(),
+        oauth: true,
+        token: false,
     }]);
     assert_eq!(service.bindable_upstreams()[0].id, "phigros");
 }
@@ -333,6 +367,72 @@ async fn completing_a_flow_creates_the_binding() {
             .expect("load")
             .is_some(),
         "the credential must be stored, or the binding is useless"
+    );
+}
+
+/// A pasted token is verified by the upstream before it becomes a binding.
+#[tokio::test]
+async fn a_pasted_token_binds_the_account_the_upstream_names() {
+    let (store, service, user) = setup(RecordingAuth::ok()).await;
+    let done = service
+        .import_token(user, "phigros", SecretString::from("pasted-token"))
+        .await
+        .expect("token bind");
+    assert!(!done.rebound);
+    assert_eq!(done.binding.status, BindingStatus::Active);
+    assert_eq!(done.binding.upstream_user_id, UPSTREAM_SUBJECT);
+
+    let listed = store.bindings().list_by_user(&user).await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].upstream_user_id, UPSTREAM_SUBJECT);
+    assert!(
+        store
+            .bindings()
+            .load_sub_credential(&listed[0].id)
+            .await
+            .expect("load")
+            .is_some(),
+        "the pasted token must be sealed like any other credential"
+    );
+}
+
+#[tokio::test]
+async fn a_pasted_token_with_a_control_character_is_refused_before_the_upstream() {
+    let (store, service, user) = setup(RecordingAuth::ok()).await;
+    let refused = service
+        .import_token(user, "phigros", SecretString::from("a\r\nx-evil: 1"))
+        .await;
+    assert!(
+        matches!(refused, Err(BindingError::InvalidToken)),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .bindings()
+            .list_by_user(&user)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_connector_that_cannot_verify_a_token_refuses_the_bind() {
+    let (store, service, user) = setup(RecordingAuth::token_rejecting()).await;
+    let refused = service
+        .import_token(user, "phigros", SecretString::from("pasted-token"))
+        .await;
+    assert!(
+        matches!(refused, Err(BindingError::TokenNotSupported)),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .bindings()
+            .list_by_user(&user)
+            .await
+            .expect("list")
+            .is_empty()
     );
 }
 

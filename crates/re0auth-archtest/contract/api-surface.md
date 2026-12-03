@@ -125,6 +125,7 @@ GET    /api/me/bindings
 DELETE /api/me/bindings
 GET    /api/me/bindings/upstreams
 POST   /api/me/bindings/begin
+POST   /api/me/bindings/token
 GET    /api/me/bindings/callback
 DELETE /api/me/bindings/{id}
 GET    /api/me/identities

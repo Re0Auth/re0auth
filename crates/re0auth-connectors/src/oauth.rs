@@ -59,17 +59,43 @@ pub struct ConnectorOAuthConfig {
 pub struct ConfiguredConnectorAuth {
     clients: ConnectorClients,
     configs: HashMap<String, ConnectorOAuthConfig>,
+    token_configs: HashMap<String, ConnectorTokenConfig>,
+}
+
+/// How a connector verifies a token the user pasted.
+///
+/// Separate from [`ConnectorOAuthConfig`] because there is no authorization
+/// endpoint and no client secret: the upstream either answers a userinfo
+/// request for the token or cannot be bound this way at all.
+#[derive(Clone, Debug)]
+pub struct ConnectorTokenConfig {
+    pub userinfo_endpoint: String,
+    pub subject_field: String,
+    pub revocation_endpoint: Option<String>,
 }
 
 impl ConfiguredConnectorAuth {
     #[must_use]
     pub fn new(clients: ConnectorClients, configs: HashMap<String, ConnectorOAuthConfig>) -> Self {
-        Self { clients, configs }
+        Self {
+            clients,
+            configs,
+            token_configs: HashMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_token_configs(
+        mut self,
+        token_configs: HashMap<String, ConnectorTokenConfig>,
+    ) -> Self {
+        self.token_configs = token_configs;
+        self
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.configs.is_empty()
+        self.configs.is_empty() && self.token_configs.is_empty()
     }
 
     fn config(&self, endpoint: &ConnectorEndpoint) -> Result<&ConnectorOAuthConfig, UpstreamError> {
@@ -194,33 +220,74 @@ impl ConnectorAuth for ConfiguredConnectorAuth {
         })
     }
 
+    async fn import_token(
+        &self,
+        endpoint: &ConnectorEndpoint,
+        credential: SecretString,
+    ) -> Result<ExchangedCredential, UpstreamError> {
+        let config = self
+            .token_configs
+            .get(&endpoint.name)
+            .ok_or(UpstreamError::Rejected)?;
+        let client = self.clients.get(endpoint)?;
+        let subject = self
+            .subject(
+                client.as_ref(),
+                &config.userinfo_endpoint,
+                &config.subject_field,
+                &credential,
+            )
+            .await?;
+        Ok(ExchangedCredential {
+            credential,
+            refresh_token: None,
+            expires_in: None,
+            refresh_expires_in: None,
+            subject,
+        })
+    }
+
     async fn revoke_token(
         &self,
         endpoint: &ConnectorEndpoint,
         credential: &SecretString,
     ) -> Result<(), UpstreamError> {
-        let config = self.config(endpoint)?;
-        let Some(url) = config.revocation_endpoint.as_deref() else {
-            // Nothing to call: the credential dies on its own expiry. Not an
-            // error, because the connector never promised revocation.
+        let client = self.clients.get(endpoint)?;
+        // An OAuth connector revokes with its client identity; a token-bind
+        // connector only has the token itself.
+        if let Some(config) = self.configs.get(&endpoint.name) {
+            let Some(url) = config.revocation_endpoint.as_deref() else {
+                // Nothing to call: the credential dies on its own expiry. Not an
+                // error, because the connector never promised revocation.
+                return Ok(());
+            };
+            let form = [
+                ("token", credential.expose_secret().to_string()),
+                ("client_id", config.client_id.clone()),
+                (
+                    "client_secret",
+                    config.client_secret.expose_secret().to_string(),
+                ),
+            ];
+            let pairs: Vec<(&str, &str)> = form
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            client
+                .post_form_text(url, &pairs, "application/json")
+                .await
+                .map_err(|_| UpstreamError::Unavailable)?;
+            return Ok(());
+        }
+        let Some(config) = self.token_configs.get(&endpoint.name) else {
             return Ok(());
         };
-        // 配置的地址不等于可信地址，出网守卫同样生效。
-        let form = [
-            ("token", credential.expose_secret().to_string()),
-            ("client_id", config.client_id.clone()),
-            (
-                "client_secret",
-                config.client_secret.expose_secret().to_string(),
-            ),
-        ];
-        let pairs: Vec<(&str, &str)> = form
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect();
-        let client = self.clients.get(endpoint)?;
+        let Some(url) = config.revocation_endpoint.as_deref() else {
+            return Ok(());
+        };
+        let form = [("token", credential.expose_secret())];
         client
-            .post_form_text(url, &pairs, "application/json")
+            .post_form_text(url, &form, "application/json")
             .await
             .map_err(|_| UpstreamError::Unavailable)?;
         Ok(())

@@ -17,6 +17,8 @@
 
 use std::sync::Arc;
 
+use secrecy::ExposeSecret;
+
 use re0auth_api::audit::{AuditAction, SecurityFact};
 use re0auth_api::cache::{Cache, NoCache, binding_prefix};
 use re0auth_api::connector::{
@@ -81,6 +83,12 @@ pub enum BindingError {
     UpstreamUnavailable(String),
     #[error("insufficient scope for this connector")]
     InsufficientScope,
+    #[error("this connector does not offer browser authorization")]
+    OAuthNotConfigured,
+    #[error("this connector does not accept a pasted token")]
+    TokenNotSupported,
+    #[error("the token is empty or malformed")]
+    InvalidToken,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -126,6 +134,10 @@ pub struct BindingService {
 pub struct BindableUpstream {
     pub id: String,
     pub display_name: String,
+    /// Whether the browser authorization-code flow is configured.
+    pub oauth: bool,
+    /// Whether a pasted token can be verified against a userinfo endpoint.
+    pub token: bool,
 }
 
 impl BindingService {
@@ -192,9 +204,13 @@ impl BindingService {
         let verifier = hex::encode(self.random.bytes(32));
         let challenge = pkce::challenge_s256(&verifier);
 
-        let url =
-            self.auth
-                .authorization_url(&endpoint, &state, &self.redirect_uri, Some(&challenge))?;
+        let url = self
+            .auth
+            .authorization_url(&endpoint, &state, &self.redirect_uri, Some(&challenge))
+            .map_err(|error| match error {
+                UpstreamError::NotFound => BindingError::OAuthNotConfigured,
+                other => other.into(),
+            })?;
 
         let revocation_generation = self
             .storage
@@ -222,6 +238,49 @@ impl BindingService {
             authorization_url: url,
             state,
         })
+    }
+
+    /// Stores a token the user pasted, after the upstream names its subject.
+    ///
+    /// There is no authorization code and no pending flow: the token is the
+    /// grant. The subject still comes from the upstream's userinfo response,
+    /// never from the request, so a caller cannot choose whose account the
+    /// binding addresses.
+    pub async fn import_token(
+        &self,
+        user: UserId,
+        upstream_id: &str,
+        token: re0auth_api::SecretString,
+    ) -> Result<CompletedBinding, BindingError> {
+        validate_pasted_token(&token)?;
+        let endpoint = self.lookup(upstream_id).await?;
+        let exchanged =
+            self.auth
+                .import_token(&endpoint, token)
+                .await
+                .map_err(|error| match error {
+                    UpstreamError::Rejected => BindingError::TokenNotSupported,
+                    other => other.into(),
+                })?;
+        gateway::validate_subject(&exchanged.subject)
+            .map_err(|_| BindingError::Internal("upstream returned an invalid subject".into()))?;
+
+        let now = self.clock.now();
+        let generation = self
+            .storage
+            .bindings()
+            .revocation_generation(&user, upstream_id)
+            .await
+            .map_err(|error| BindingError::Internal(error.to_string()))?;
+        self.commit_values(
+            user,
+            upstream_id.to_string(),
+            generation,
+            "/account".to_string(),
+            exchanged,
+            now,
+        )
+        .await
     }
 
     /// Redeems the callback and stores the resulting credential.
@@ -285,11 +344,31 @@ impl BindingService {
         exchanged: ExchangedCredential,
         now: Unix,
     ) -> Result<CompletedBinding, BindingError> {
+        self.commit_values(
+            pending.user_id,
+            pending.upstream_id,
+            pending.revocation_generation,
+            pending.return_to,
+            exchanged,
+            now,
+        )
+        .await
+    }
+
+    async fn commit_values(
+        &self,
+        user_id: UserId,
+        upstream_id: String,
+        revocation_generation: u64,
+        return_to: String,
+        exchanged: ExchangedCredential,
+        now: Unix,
+    ) -> Result<CompletedBinding, BindingError> {
         // sealer 的 AAD 是 binding id，先读 id 再封；存储层会校验并发 winner
         let existing = self
             .storage
             .bindings()
-            .find(&pending.user_id, &pending.upstream_id)
+            .find(&user_id, &upstream_id)
             .await
             .map_err(|error| BindingError::Internal(error.to_string()))?;
 
@@ -301,8 +380,8 @@ impl BindingService {
 
         let binding = Binding {
             id,
-            user_id: pending.user_id,
-            upstream_id: pending.upstream_id.clone(),
+            user_id,
+            upstream_id: upstream_id.clone(),
             // The upstream account is the one the credential identifies. The code
             // exchange is the only thing that establishes it; nothing from the
             // callback is trusted for this. It arrives with the credential rather
@@ -324,7 +403,7 @@ impl BindingService {
             now,
             "binding",
         )
-        .actor(pending.user_id);
+        .actor(user_id);
 
         // The binding row first: the credential has a foreign key to it, so a
         // store that enforces referential integrity (SQLite does) rejects the
@@ -340,7 +419,7 @@ impl BindingService {
         let stored = self
             .storage
             .bindings()
-            .upsert_with_credential(&binding, &sealed, &fact, pending.revocation_generation, now)
+            .upsert_with_credential(&binding, &sealed, &fact, revocation_generation, now)
             .await
             .map_err(|error| match error {
                 RepoError::Conflict("binding revoked") => BindingError::FlowNotValid,
@@ -353,7 +432,7 @@ impl BindingService {
         Ok(CompletedBinding {
             binding: stored,
             rebound,
-            return_to: pending.return_to,
+            return_to,
         })
     }
 
@@ -626,6 +705,22 @@ impl BindingService {
             .map_err(|error| BindingError::Internal(error.to_string()))?;
         Ok(Some(StoredCredential::decode(&raw).revocation_token()))
     }
+}
+
+/// Rejects a pasted token that cannot be a bearer value.
+///
+/// Empty values and control bytes are refused before any upstream call: the
+/// former hides a copy/paste mistake, the latter is a header-injection attempt.
+/// The token itself is never trimmed or rewritten.
+fn validate_pasted_token(token: &re0auth_api::SecretString) -> Result<(), BindingError> {
+    let raw = token.expose_secret();
+    if raw.trim().is_empty() || raw.len() > 8192 {
+        return Err(BindingError::InvalidToken);
+    }
+    if raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(BindingError::InvalidToken);
+    }
+    Ok(())
 }
 
 /// Whether a stored binding's credential can be used as-is.
