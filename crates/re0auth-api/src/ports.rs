@@ -1121,6 +1121,7 @@ pub trait BindingRepo: Send + Sync {
     ) -> RepoResult<()>;
 
     /// Replaces the payload only when the stored ciphertext is still `expect`.
+    /// 成功时同步绑定刷新时间。
     async fn replace_sub_credential(
         &self,
         binding: &BindingId,

@@ -284,8 +284,68 @@ pub async fn binding_contract<S: Storage>(store: &S) {
             .load_sub_credential(&first.id)
             .await
             .expect("load after conflict"),
-        Some(combined),
+        Some(combined.clone()),
         "a mismatched id must not change the credential"
+    );
+
+    let refreshed = SealedSecret::new(
+        1,
+        vec![0x18; 12],
+        vec![0x38; 44],
+        vec![0x19; 12],
+        vec![0x28; 32],
+    )
+    .expect("refreshed sealed secret");
+    assert!(
+        store
+            .bindings()
+            .replace_sub_credential(&first.id, &combined, &refreshed, 1_400)
+            .await
+            .expect("replace credential"),
+        "the matching credential is replaced"
+    );
+    let after_refresh = store
+        .bindings()
+        .get(&first.id)
+        .await
+        .expect("get refreshed binding")
+        .expect("refreshed binding");
+    assert_eq!(after_refresh.last_refreshed_at, Some(1_400));
+    assert_eq!(after_refresh.updated_at, 1_400);
+    let current = store
+        .bindings()
+        .load_sub_credential(&first.id)
+        .await
+        .expect("load refreshed credential")
+        .expect("refreshed credential");
+    assert!(current.same_payload_as(&refreshed));
+
+    assert!(
+        !store
+            .bindings()
+            .replace_sub_credential(&first.id, &combined, &combined, 1_500)
+            .await
+            .expect("reject stale credential expectation")
+    );
+    assert_eq!(
+        store
+            .bindings()
+            .load_sub_credential(&first.id)
+            .await
+            .expect("load after stale replacement")
+            .expect("credential after stale replacement"),
+        current,
+        "a stale replacement leaves the ciphertext untouched"
+    );
+    assert_eq!(
+        store
+            .bindings()
+            .get(&first.id)
+            .await
+            .expect("get after stale replacement")
+            .expect("binding after stale replacement"),
+        after_refresh,
+        "a stale replacement leaves both refreshed timestamps untouched"
     );
 
     let before_revocation = store

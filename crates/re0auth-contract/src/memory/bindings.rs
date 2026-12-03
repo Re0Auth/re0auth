@@ -279,12 +279,15 @@ impl BindingRepo for MemoryStore {
         binding: &BindingId,
         expect: &SealedSecret,
         new: &SealedSecret,
-        _now: Unix,
+        now: Unix,
     ) -> RepoResult<bool> {
         let mut inner = self.lock();
         match inner.sub_credentials.get(binding) {
             Some(current) if current.same_payload_as(expect) => {
                 inner.sub_credentials.insert(*binding, new.clone());
+                let binding = inner.bindings.get_mut(binding).expect("credential binding");
+                binding.last_refreshed_at = Some(now);
+                binding.updated_at = now;
                 Ok(true)
             }
             _ => Ok(false),

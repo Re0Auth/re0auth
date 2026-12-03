@@ -388,6 +388,7 @@ impl BindingRepo for SqliteStore {
         new: &SealedSecret,
         now: Unix,
     ) -> RepoResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
         let result = sqlx::query(
             "UPDATE sub_credentials \
              SET key_version = ?, dek_nonce = ?, wrapped_dek = ?, nonce = ?, \
@@ -402,10 +403,26 @@ impl BindingRepo for SqliteStore {
         .bind(now)
         .bind(binding.0.to_string())
         .bind(expect.ciphertext())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-        Ok(result.rows_affected() == 1)
+        if result.rows_affected() == 0 {
+            tx.rollback().await.map_err(db_error)?;
+            return Ok(false);
+        }
+        let stamped =
+            sqlx::query("UPDATE bindings SET last_refreshed_at = ?, updated_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(now)
+                .bind(binding.0.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        if stamped.rows_affected() != 1 {
+            return Err(RepoError::NotFound);
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(true)
     }
 
     async fn load_sub_credential(&self, binding: &BindingId) -> RepoResult<Option<SealedSecret>> {

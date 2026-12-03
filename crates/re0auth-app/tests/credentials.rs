@@ -8,9 +8,11 @@ use re0auth_api::audit::{AuditAction, SecurityFact};
 use re0auth_api::connector::{
     ConnectorEndpoint, ConnectorRefresh, EgressPolicy, RefreshedCredential, UpstreamError,
 };
+use re0auth_api::oauth::{AccessTokenClaims, ApprovalTicketClaims, IdTokenClaims, TokenSigner};
 use re0auth_api::ports::{Binding, BindingStatus, Storage, User, UserRole, UserStatus};
 use re0auth_api::secret::SecretSealer;
-use re0auth_api::{BindingId, Clock, SecretString, UserId};
+use re0auth_api::{BindingId, Clock, Random, Re0Result, SecretString, UserId};
+use re0auth_app::auth::AuthService;
 use re0auth_app::credentials::{BindingCredentialService, CredentialSource, StoredCredential};
 use re0auth_contract::{MemoryStore, MockConnector, MockSealer};
 
@@ -19,6 +21,37 @@ struct FixedClock(i64);
 impl Clock for FixedClock {
     fn now(&self) -> i64 {
         self.0
+    }
+}
+
+struct FixedRandom;
+
+impl Random for FixedRandom {
+    fn bytes(&self, len: usize) -> Vec<u8> {
+        vec![0; len]
+    }
+}
+
+struct UnusedSigner;
+
+impl TokenSigner for UnusedSigner {
+    fn sign_access(&self, _: &AccessTokenClaims) -> Re0Result<String> {
+        panic!("not used")
+    }
+    fn sign_id(&self, _: &IdTokenClaims) -> Re0Result<String> {
+        panic!("not used")
+    }
+    fn sign_approval_ticket(&self, _: &ApprovalTicketClaims) -> Re0Result<String> {
+        panic!("not used")
+    }
+    fn verify_access(&self, _: &str) -> Re0Result<AccessTokenClaims> {
+        panic!("not used")
+    }
+    fn verify_approval_ticket(&self, _: &str) -> Re0Result<ApprovalTicketClaims> {
+        panic!("not used")
+    }
+    fn jwks(&self) -> String {
+        panic!("not used")
     }
 }
 
@@ -46,7 +79,7 @@ impl ConnectorRefresh for FakeRefresh {
 
 #[tokio::test]
 async fn provider_refreshes_near_expiry_and_cas_writes_the_bundle() {
-    let now = 1_000;
+    let now = 7 * 86_400 + 1_000;
     let store = Arc::new(MemoryStore::new());
     let user = UserId::new();
     store
@@ -68,9 +101,9 @@ async fn provider_refreshes_near_expiry_and_cas_writes_the_bundle() {
         upstream_id: "phihub".to_string(),
         upstream_user_id: "player-1".to_string(),
         status: BindingStatus::Active,
-        created_at: now,
-        updated_at: now,
-        last_refreshed_at: None,
+        created_at: 0,
+        updated_at: 0,
+        last_refreshed_at: Some(0),
         last_error_code: None,
     };
     let fact = SecurityFact::new(AuditAction::BindingCreated, now, "binding");
@@ -138,4 +171,18 @@ async fn provider_refreshes_near_expiry_and_cas_writes_the_bundle() {
     let token = provider.access_token(&binding).await.expect("cached");
     assert_eq!(token.expose_secret(), "fresh-token");
     assert_eq!(refresh.calls.load(Ordering::SeqCst), 1);
+
+    let auth = AuthService::new(
+        store,
+        vec![],
+        Arc::new(UnusedSigner),
+        Arc::new(FixedClock(now)),
+        Arc::new(FixedRandom),
+        "https://issuer.test",
+    )
+    .with_binding_probe(6);
+    let views = auth.list_bindings(user).await.expect("list bindings");
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].status, "active");
+    assert_eq!(views[0].last_refreshed_at, Some(now));
 }
