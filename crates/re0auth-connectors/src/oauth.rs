@@ -51,7 +51,7 @@ pub struct ConnectorOAuthConfig {
     ///
     /// A field name rather than a JSON path: `INV-CONN-01` forbids digging
     /// through an undeclared document, and every upstream worth binding has a
-    /// flat identifier here (`id`, `openid`, `uid`).
+    /// flat identifier here (`sub`, `openid`, `login`, `uid`, `user_id`).
     pub subject_field: String,
 }
 
@@ -367,50 +367,16 @@ impl ConnectorRefresh for ConfiguredConnectorAuth {
     }
 }
 
-/// The userinfo document, restricted to the fields a bind may read.
+/// 只读配置声明的扁平字段。
 ///
-/// Deliberately a declared shape rather than a `serde_json::Map`: `INV-CONN-01`
-/// forbids reaching into an undeclared document, and listing the fields is what
-/// makes "this connector reads exactly these" true by construction instead of by
-/// a reviewer noticing that some lookup happened to be harmless.
-///
-/// `id` is untagged because sources disagree on whether it is a number (GitHub)
-/// or a string (`"openid"`, `"uid"`).
-#[derive(Debug, Deserialize)]
-struct UserInfo {
-    /// Standard OIDC subject; the field most providers actually use.
-    #[serde(default)]
-    sub: Option<String>,
-    #[serde(default)]
-    id: Option<serde_json::Value>,
-    #[serde(default)]
-    openid: Option<String>,
-    #[serde(default)]
-    login: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-}
-
-impl UserInfo {
-    /// Reads `wanted`, which must be one of the declared identifiers.
-    ///
-    /// Returns nothing for an unknown field rather than falling back to another
-    /// one: a document whose identifier is `login` must not be silently accepted
-    /// because the configuration asked for `id`. Binding to the wrong account is
-    /// worse than failing the bind.
-    fn read(&self, wanted: &str) -> Option<String> {
-        match wanted {
-            "sub" => self.sub.clone(),
-            "id" => self.id.as_ref().and_then(|value| match value {
-                serde_json::Value::String(text) => Some(text.clone()),
-                serde_json::Value::Number(number) => Some(number.to_string()),
-                _ => None,
-            }),
-            "openid" => self.openid.clone(),
-            "login" => self.login.clone(),
-            "name" => self.name.clone(),
-            _ => None,
-        }
+/// 缺字段不回退其他标识。
+/// 接受字符串和数字。
+/// 空串与其余类型拒绝。
+fn read_subject(document: &serde_json::Value, field: &str) -> Option<String> {
+    match document.get(field)? {
+        serde_json::Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
     }
 }
 
@@ -428,16 +394,11 @@ impl ConfiguredConnectorAuth {
         field: &str,
         credential: &SecretString,
     ) -> Result<String, UpstreamError> {
-        let document: UserInfo = client
+        let document: serde_json::Value = client
             .get_json_with_bearer(userinfo_endpoint, credential.expose_secret())
             .await
             .map_err(|error| map_auth_error(&error))?;
-        let subject = document.read(field).ok_or(UpstreamError::NotFound)?;
-        let subject = subject.trim();
-        if subject.is_empty() {
-            return Err(UpstreamError::NotFound);
-        }
-        Ok(subject.to_string())
+        read_subject(&document, field).ok_or(UpstreamError::NotFound)
     }
 }
 
@@ -511,46 +472,206 @@ mod tests {
         }
     }
 
-    fn parse(json: &str) -> UserInfo {
+    fn parse(json: &str) -> serde_json::Value {
         serde_json::from_str(json).expect("a userinfo document")
     }
 
+    /// 旧五字段仍可绑定，避免修复后回归。
     #[test]
-    fn a_numeric_id_is_read_as_the_subject() {
-        // GitHub's `id` is a number; storing it must not require a string field.
-        let document = parse(r#"{"id": 12345, "login": "someone"}"#);
-        assert_eq!(document.read("id").as_deref(), Some("12345"));
+    fn the_five_previously_declared_fields_still_resolve() {
+        for (field, json, expected) in [
+            ("sub", r#"{"sub": "oidc-sub"}"#, "oidc-sub"),
+            ("id", r#"{"id": "abc"}"#, "abc"),
+            (
+                "openid",
+                r#"{"openid": "qq-openid", "name": "nick"}"#,
+                "qq-openid",
+            ),
+            ("login", r#"{"login": "someone"}"#, "someone"),
+            ("name", r#"{"name": "nick"}"#, "nick"),
+        ] {
+            assert_eq!(
+                read_subject(&parse(json), field).as_deref(),
+                Some(expected),
+                "{field}"
+            );
+        }
     }
 
     #[test]
-    fn a_string_id_is_read_as_the_subject() {
-        let document = parse(r#"{"id": "abc"}"#);
-        assert_eq!(document.read("id").as_deref(), Some("abc"));
+    fn an_identifier_the_configuration_declares_is_read() {
+        // 字段名来自配置，不是白名单。
+        assert_eq!(
+            read_subject(&parse(r#"{"uid": "player-42"}"#), "uid").as_deref(),
+            Some("player-42")
+        );
+        assert_eq!(
+            read_subject(&parse(r#"{"user_id": "abc"}"#), "user_id").as_deref(),
+            Some("abc")
+        );
     }
 
     #[test]
-    fn openid_is_read_when_that_is_the_configured_field() {
-        let document = parse(r#"{"openid": "qq-openid", "name": "nick"}"#);
-        assert_eq!(document.read("openid").as_deref(), Some("qq-openid"));
+    fn a_numeric_identifier_is_read_as_decimal_text() {
+        // GitHub 的 id 是数字。
+        assert_eq!(
+            read_subject(&parse(r#"{"id": 12345, "login": "someone"}"#), "id").as_deref(),
+            Some("12345")
+        );
+        assert_eq!(
+            read_subject(&parse(r#"{"user_id": 9007199254740991}"#), "user_id").as_deref(),
+            Some("9007199254740991")
+        );
     }
 
     #[test]
-    fn an_undeclared_field_is_never_read() {
-        // INV-CONN-01: the document may carry anything, but only the declared
-        // fields are addressable. `email` is plausible identity data that this
-        // connector does not declare, so it must not be readable by name.
-        let document = parse(r#"{"email": "other", "id": 7}"#);
-        assert_eq!(document.read("email"), None);
-        assert_eq!(document.read("id").as_deref(), Some("7"));
+    fn a_missing_field_is_never_substituted_by_another_identifier() {
+        // 不拿 login/openid 顶替。
+        let document = parse(r#"{"login": "someone", "openid": "qq-openid", "id": 7}"#);
+        assert_eq!(read_subject(&document, "uid"), None);
+        assert_eq!(read_subject(&document, "user_id"), None);
     }
 
     #[test]
-    fn a_document_without_the_configured_field_yields_nothing() {
-        // Not a fallback to `login`: binding to the wrong account is worse than
-        // failing the bind, and a source that stops returning `id` would
-        // otherwise start binding by handle.
-        let document = parse(r#"{"login": "someone"}"#);
-        assert_eq!(document.read("id"), None);
+    fn only_a_non_blank_string_or_a_number_is_a_subject() {
+        let document = parse(
+            r#"{"blank": "   ", "empty": "", "null": null, "flag": true,
+                "object": {"id": 1}, "list": [1]}"#,
+        );
+        for field in ["blank", "empty", "null", "flag", "object", "list", "absent"] {
+            assert_eq!(read_subject(&document, field), None, "{field}");
+        }
+    }
+
+    /// 先发 token，再发 userinfo。
+    fn serve_exchange(userinfo: &str) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let bodies = [
+            r#"{"access_token":"access-token","expires_in":3600}"#.to_string(),
+            userinfo.to_string(),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            for body in bodies {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                let header_end = loop {
+                    let read = stream.read(&mut chunk).expect("read");
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if let Some(position) =
+                        request.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        break position + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+                let content_length = headers
+                    .split("\r\n")
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while request.len() < header_end + content_length {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body,
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        address
+    }
+
+    /// 走真实交换流程。
+    async fn exchange(field: &str, userinfo: &str) -> Result<ExchangedCredential, UpstreamError> {
+        use std::time::Duration;
+
+        use re0auth_api::ConnectorId;
+        use re0auth_api::connector::EgressPolicy;
+        use re0auth_runtime::tls::TlsConfig;
+
+        let address = serve_exchange(userinfo);
+        let endpoint = ConnectorEndpoint {
+            id: ConnectorId::new(),
+            name: "upstream".to_string(),
+            base_url: format!("http://{address}"),
+            egress: EgressPolicy::Loopback,
+            resources: Vec::new(),
+        };
+        let clients = ConnectorClients::new(
+            std::slice::from_ref(&endpoint),
+            TlsConfig::default(),
+            Duration::from_secs(5),
+        )
+        .expect("clients");
+        let config = ConnectorOAuthConfig {
+            authorization_endpoint: "http://example.invalid/authorize".to_string(),
+            token_endpoint: format!("http://{address}/token"),
+            refresh_endpoint: None,
+            client_id: "re0auth".to_string(),
+            client_secret: SecretString::from("secret"),
+            scopes: vec!["read".to_string()],
+            userinfo_endpoint: format!("http://{address}/userinfo"),
+            revocation_endpoint: None,
+            subject_field: field.to_string(),
+        };
+        let configs = HashMap::from([("upstream".to_string(), config)]);
+        let auth = ConfiguredConnectorAuth::new(clients, configs);
+        auth.exchange_code(&endpoint, "code", "https://re0auth.example/cb", None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_bind_reads_a_uid_from_the_upstream_document() {
+        // uid 是游戏后端常见拼写。
+        let exchanged = exchange("uid", r#"{"uid": "player-uid", "openid": "other"}"#)
+            .await
+            .expect("exchange");
+        assert_eq!(exchanged.subject, "player-uid");
+    }
+
+    #[tokio::test]
+    async fn a_bind_reads_a_numeric_user_id_from_the_upstream_document() {
+        let exchanged = exchange("user_id", r#"{"user_id": 9007199254740991}"#)
+            .await
+            .expect("exchange");
+        assert_eq!(exchanged.subject, "9007199254740991");
+    }
+
+    #[tokio::test]
+    async fn a_bind_fails_instead_of_binding_by_another_identifier() {
+        let error = exchange("uid", r#"{"id": 7, "openid": "qq", "login": "someone"}"#)
+            .await
+            .expect_err("no uid");
+        assert_eq!(error, UpstreamError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_bind_rejects_a_blank_or_non_scalar_subject() {
+        for userinfo in [
+            r#"{"uid": ""}"#,
+            r#"{"uid": "   "}"#,
+            r#"{"uid": null}"#,
+            r#"{"uid": true}"#,
+            r#"{"uid": {"id": 1}}"#,
+        ] {
+            let error = exchange("uid", userinfo)
+                .await
+                .expect_err("not an identifier");
+            assert_eq!(error, UpstreamError::NotFound, "{userinfo}");
+        }
     }
 
     #[tokio::test]
