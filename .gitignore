@@ -18,6 +18,8 @@ lcov.info
 /config.toml
 docs
 /secrets
+tmp
+.omp
 
 # Python bytecode from examples/python
 examples/python/__pycache__/

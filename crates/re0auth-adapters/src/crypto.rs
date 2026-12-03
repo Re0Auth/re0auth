@@ -111,7 +111,7 @@ impl SigningKey {
     }
 
     fn from_key_pair(key_pair: KeyPair, now: Unix) -> anyhow::Result<Self> {
-        // `public_key()` is the DER SubjectPublicKeyInfo, not a PKCS#1 RSAPublicKey.
+        // `public_key()` is PKCS#1 RSAPublicKey DER, not SubjectPublicKeyInfo.
         // The kid therefore commits to this encoding: re-encoding the same key a
         // different way would mint a new kid and orphan every token it signed.
         let public_der = key_pair.public_key();
