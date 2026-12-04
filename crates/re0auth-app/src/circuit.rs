@@ -91,12 +91,13 @@ pub struct Probe {
 
 impl Probe {
     /// Records the upstream outcome. Calling this twice is a no-op.
-    pub fn settle(&mut self, outcome: Outcome, now: Unix) {
+    pub fn settle(&mut self, outcome: Outcome, now: Unix) -> bool {
         if self.settled {
-            return;
+            return false;
         }
-        self.tracker.settle(&self.key, outcome, now);
+        let opened = self.tracker.settle(&self.key, outcome, now);
         self.settled = true;
+        opened
     }
 }
 
@@ -183,8 +184,9 @@ impl CircuitTracker {
 
     /// Applies one upstream result. Only internal failures move the breaker
     /// toward open; a business reply during a probe closes it.
-    pub fn settle(&self, key: &CircuitKey, outcome: Outcome, now: Unix) {
+    pub fn settle(&self, key: &CircuitKey, outcome: Outcome, now: Unix) -> bool {
         let mut states = self.lock();
+        let mut opened = false;
         match outcome {
             Outcome::Success => {
                 states.remove(key);
@@ -206,7 +208,7 @@ impl CircuitTracker {
                                 until: now + self.policy.open_for_secs,
                             },
                         );
-                        return;
+                        return true;
                     }
                     Some(State::HalfOpen { .. }) => {
                         states.insert(
@@ -215,7 +217,7 @@ impl CircuitTracker {
                                 until: now + self.policy.open_for_secs,
                             },
                         );
-                        return;
+                        return true;
                     }
                     None => 0,
                 };
@@ -227,11 +229,13 @@ impl CircuitTracker {
                             until: now + self.policy.open_for_secs,
                         },
                     );
+                    opened = true;
                 } else {
                     states.insert(*key, State::Closed { failures });
                 }
             }
         }
+        opened
     }
 
     /// Gives back a probe slot that was claimed by `admit` but never used.

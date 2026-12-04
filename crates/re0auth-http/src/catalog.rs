@@ -30,6 +30,17 @@ impl Catalog {
             entry.id == connector && entry.resources.iter().any(|item| item.name == resource)
         })
     }
+
+    /// Returns the catalog resource's own schema before the built-in fallback.
+    #[must_use]
+    pub fn schema_json(&self, connector: &str, resource: &str) -> Option<Value> {
+        self.connectors
+            .iter()
+            .find(|entry| entry.id == connector)
+            .and_then(|entry| entry.resources.iter().find(|item| item.name == resource))
+            .and_then(|item| item.schema_json.clone())
+            .or_else(|| schema_json(connector, resource))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -56,6 +67,10 @@ pub struct CatalogResource {
     pub raw_path: String,
     /// Name of the schema in `openapi.json` components, if one is declared.
     pub data_schema: Option<String>,
+    /// Concrete schema for `data`, derived from the view or loaded from disk.
+    #[schema(value_type = Object)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_json: Option<Value>,
     /// Where the schema can be fetched directly, if one is declared.
     pub schema_url: Option<String>,
     /// The public response representation: `json` or `binary`.
@@ -87,6 +102,82 @@ pub struct CatalogParam {
     pub array: bool,
     /// Member cap for arrays.
     pub max_items: Option<usize>,
+}
+
+/// Stable component name for a config-derived resource schema.
+#[must_use]
+pub fn configured_schema_name(connector: &str, resource: &str) -> String {
+    let clean = |value: &str| {
+        value
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .collect::<String>()
+    };
+    format!("{}_{}Data", clean(connector), clean(resource))
+}
+
+/// Derives a shallow OpenAPI 3.1 schema from a declared view.
+#[must_use]
+pub fn derive_view_schema(view: &re0auth_api::view::ViewSpec) -> Option<Value> {
+    if view.fields.is_empty() {
+        return None;
+    }
+    let object = view_object_schema(view);
+    Some(if view.items_path.is_some() {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "items": {"type": "array", "items": object},
+                "next_cursor": {"type": ["string", "null"]}
+            },
+            "required": ["items", "next_cursor"]
+        })
+    } else {
+        object
+    })
+}
+
+fn view_object_schema(view: &re0auth_api::view::ViewSpec) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for field in &view.fields {
+        properties.insert(
+            field.name.clone(),
+            field_schema(&field.kind, field.nullable),
+        );
+        if !field.optional {
+            required.push(Value::String(field.name.clone()));
+        }
+    }
+    let mut schema = serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    });
+    if !required.is_empty() {
+        schema["required"] = Value::Array(required);
+    }
+    schema
+}
+
+fn field_schema(kind: &re0auth_api::view::FieldType, nullable: bool) -> Value {
+    use re0auth_api::view::FieldType;
+    let mut schema = match kind {
+        FieldType::Any => serde_json::json!({}),
+        FieldType::String => serde_json::json!({"type": "string"}),
+        FieldType::Integer => serde_json::json!({"type": "integer"}),
+        FieldType::Number => serde_json::json!({"type": "number"}),
+        FieldType::Boolean => serde_json::json!({"type": "boolean"}),
+        FieldType::Object => serde_json::json!({"type": "object"}),
+        FieldType::Array => serde_json::json!({"type": "array"}),
+        FieldType::ArrayOf(inner) => {
+            serde_json::json!({"type": "array", "items": field_schema(inner, false)})
+        }
+    };
+    if nullable && let Some(kind) = schema.get("type").cloned() {
+        schema["type"] = serde_json::json!([kind, "null"]);
+    }
+    schema
 }
 
 /// Maps a configured connector/resource pair to the OpenAPI data model.
@@ -279,7 +370,63 @@ fn schema_value<T: PartialSchema>() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, CatalogConnector, CatalogResource, schema_json, schema_name};
+    use super::{
+        Catalog, CatalogConnector, CatalogResource, derive_view_schema, schema_json, schema_name,
+    };
+    use re0auth_api::view::{FieldMapping, FieldType, JsonPath, ViewSpec};
+
+    #[test]
+    fn configured_views_derive_openapi_field_types() {
+        let root = || JsonPath::parse("$").expect("root");
+        let view = ViewSpec {
+            data_path: root(),
+            items_path: Some(JsonPath::parse("$.items").expect("items")),
+            fields: vec![
+                FieldMapping {
+                    name: "id".to_string(),
+                    path: JsonPath::parse("$.id").expect("id"),
+                    kind: FieldType::String,
+                    optional: false,
+                    nullable: false,
+                },
+                FieldMapping {
+                    name: "scores".to_string(),
+                    path: JsonPath::parse("$.scores").expect("scores"),
+                    kind: FieldType::ArrayOf(Box::new(FieldType::Integer)),
+                    optional: true,
+                    nullable: false,
+                },
+                FieldMapping {
+                    name: "name".to_string(),
+                    path: JsonPath::parse("$.name").expect("name"),
+                    kind: FieldType::String,
+                    optional: false,
+                    nullable: true,
+                },
+            ],
+        };
+        let schema = derive_view_schema(&view).expect("derived schema");
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["items"]["type"], "array");
+        assert_eq!(schema["properties"]["items"]["items"]["type"], "object");
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["id"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["scores"]["items"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["name"]["type"][1],
+            "null"
+        );
+        let required = schema["properties"]["items"]["items"]["required"]
+            .as_array()
+            .expect("required array");
+        assert!(required.iter().any(|value| value == "id"));
+        assert!(!required.iter().any(|value| value == "scores"));
+    }
 
     #[test]
     fn catalog_resources_are_named_in_the_public_contract() {
@@ -296,6 +443,7 @@ mod tests {
                 path: "/api/v1/upstreams/phigros-query/save".to_string(),
                 raw_path: "/api/v1/raw/phigros-query/save".to_string(),
                 data_schema: Some("PhigrosQuerySaveData".to_string()),
+                schema_json: None,
                 schema_url: Some("/api/v1/upstreams/phigros-query/save/schema".to_string()),
                 response: "json".to_string(),
                 content_types: Vec::new(),

@@ -25,9 +25,9 @@ pub(crate) fn gateway_error(error: GatewayError) -> ApiError {
         GatewayError::BindingRequired | GatewayError::BindingNeedsReauth => StatusCode::FORBIDDEN,
         GatewayError::BindingInactive | GatewayError::BindingRevoked => StatusCode::FORBIDDEN,
         GatewayError::AccountBanned => StatusCode::FORBIDDEN,
-        GatewayError::InvalidRequest(_) | GatewayError::InvalidResource(_) => {
-            StatusCode::BAD_REQUEST
-        }
+        GatewayError::InvalidRequest(_)
+        | GatewayError::InvalidParameter(_)
+        | GatewayError::InvalidResource(_) => StatusCode::BAD_REQUEST,
         GatewayError::ConnectorNotFound | GatewayError::UnknownResource => StatusCode::NOT_FOUND,
         GatewayError::RawNotAllowed => StatusCode::FORBIDDEN,
         GatewayError::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
@@ -36,15 +36,18 @@ pub(crate) fn gateway_error(error: GatewayError) -> ApiError {
         GatewayError::Upstream(UpstreamError::InsufficientScope) => StatusCode::FORBIDDEN,
         GatewayError::Upstream(UpstreamError::NotFound) => StatusCode::NOT_FOUND,
         // A rejected parameter is the caller's problem, not a gateway fault.
-        GatewayError::Upstream(UpstreamError::Rejected) => StatusCode::BAD_REQUEST,
+        GatewayError::Upstream(UpstreamError::Rejected)
+        | GatewayError::Upstream(UpstreamError::RejectedWithDetail(_)) => StatusCode::BAD_REQUEST,
         GatewayError::Upstream(UpstreamError::RateLimited { .. }) => StatusCode::TOO_MANY_REQUESTS,
+        GatewayError::Upstream(UpstreamError::Busy { .. }) => StatusCode::SERVICE_UNAVAILABLE,
+        GatewayError::Upstream(UpstreamError::Timeout) => StatusCode::GATEWAY_TIMEOUT,
         // INV-RES-01: our own capacity, not the upstream's. 503 rather than 429
         // because no per-client quota was exceeded — retrying after the in-flight
         // work drains will succeed.
         GatewayError::Upstream(UpstreamError::Overloaded) => StatusCode::SERVICE_UNAVAILABLE,
         GatewayError::Upstream(_) | GatewayError::Internal => StatusCode::BAD_GATEWAY,
         // The upstream answered, but not in the shape the operator declared.
-        GatewayError::ContractChanged => StatusCode::BAD_GATEWAY,
+        GatewayError::ContractChanged(_) => StatusCode::BAD_GATEWAY,
         // `GatewayError` is `#[non_exhaustive]`; unknown variants are server-side.
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -52,7 +55,8 @@ pub(crate) fn gateway_error(error: GatewayError) -> ApiError {
     // turns our own protection into the load source.
     let retry_after = match &error {
         GatewayError::CircuitOpen { retry_after_secs } => Some(*retry_after_secs),
-        GatewayError::Upstream(UpstreamError::RateLimited { retry_after_secs }) => {
+        GatewayError::Upstream(UpstreamError::RateLimited { retry_after_secs })
+        | GatewayError::Upstream(UpstreamError::Busy { retry_after_secs }) => {
             retry_after_secs.map(|seconds| i64::try_from(seconds).unwrap_or(i64::MAX))
         }
         // No upstream signal exists for our own budget, so offer a short hint:
@@ -60,7 +64,14 @@ pub(crate) fn gateway_error(error: GatewayError) -> ApiError {
         GatewayError::Upstream(UpstreamError::Overloaded) => Some(1),
         _ => None,
     };
-    let mut response = problem_response(status, error.code(), &error.to_string());
+    let upstream_detail = match &error {
+        GatewayError::Upstream(UpstreamError::RejectedWithDetail(detail)) => {
+            serde_json::from_str(detail).ok()
+        }
+        _ => None,
+    };
+    let mut response =
+        problem_response_with_detail(status, error.code(), &error.to_string(), upstream_detail);
     if let Some(seconds) = retry_after {
         // Merge rather than replace. Assigning a fresh map here was safe while the
         // body was the flat shape, which carries no headers of its own; the problem
@@ -433,6 +444,9 @@ pub(crate) struct ProblemBody<'a> {
     status: u16,
     detail: &'a str,
     code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    upstream_detail: Option<Value>,
 }
 
 /// The RFC 6749 section 5.2 body, named for the same reason as [`ProblemBody`].
@@ -443,6 +457,15 @@ pub(crate) struct OAuthErrorBody<'a> {
 }
 
 pub(crate) fn problem_response(status: StatusCode, code: &str, detail: &str) -> ApiError {
+    problem_response_with_detail(status, code, detail, None)
+}
+
+fn problem_response_with_detail(
+    status: StatusCode,
+    code: &str,
+    detail: &str,
+    upstream_detail: Option<Value>,
+) -> ApiError {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -458,6 +481,7 @@ pub(crate) fn problem_response(status: StatusCode, code: &str, detail: &str) -> 
                 status: status.as_u16(),
                 detail,
                 code,
+                upstream_detail,
             })
             .expect("a problem body is a struct of primitives"),
         ),

@@ -782,7 +782,9 @@ fn the_cache_is_read_only_after_authorization() {
     // hoists the read cannot slip past while the tests happen to still pass.
     let text = fs::read_to_string(root().join("crates/re0auth-app/src/gateway.rs"))
         .expect("gateway source");
-    let fetch_start = text.find("pub async fn fetch").expect("fetch");
+    let fetch_start = text
+        .find("async fn fetch_inner")
+        .expect("fetch implementation");
     let body = &text[fetch_start..];
     // Only the first `fetch` body matters; stop at the next method.
     let body_end = body.find("\n    /// INV-RAW-01").unwrap_or(body.len());
@@ -1147,8 +1149,9 @@ fn rust_files_stay_under_the_line_budget() {
 /// Files that define the strings returned to clients as `error` values.
 /// Keeping this list explicit is the point: a new error-code home has to be
 /// registered here, which forces the author to think about the API surface.
-const ERROR_CODE_SOURCES: [&str; 5] = [
+const ERROR_CODE_SOURCES: [&str; 6] = [
     "crates/re0auth-app/src/gateway.rs",
+    "crates/re0auth-app/src/gateway/error.rs",
     "crates/re0auth-app/src/oauth.rs",
     "crates/re0auth-http/src/error.rs",
     "crates/re0auth-http/src/lib.rs",
@@ -2399,8 +2402,9 @@ fn request_path_logs_are_absent_and_would_be_redacted() {
     // admin_service.rs (single revoke) and binding.rs (cascade batch). The asset
     // loader's third site logs only a panic message, with no request path or credential.
     // The fourth logs only an internal GatewayError from recording binding status.
+    // The fifth logs the redacted upstream preview on a 400/422 rejection.
     assert_eq!(
-        call_sites, 4,
+        call_sites, 5,
         "the request path now has {call_sites} `tracing::*!` call site(s); this guard was \
          written when there were none. Re-read each site for token or secret \
          interpolation, then update the expected count here."

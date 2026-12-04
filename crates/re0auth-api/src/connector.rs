@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 
-use crate::view::ViewSpec;
+use crate::view::{JsonPath, ViewSpec};
 use crate::{ConnectorId, Re0Result, SecretString};
 
 /// One resource the connector exposes, and the path template that reaches it.
@@ -48,6 +48,35 @@ pub struct ResourceSpec {
     pub content_types: Vec<String>,
     pub max_bytes: Option<u64>,
     pub shared: bool,
+    /// Per-attempt timeout; `None` inherits the client's configured timeout.
+    pub timeout_secs: Option<u64>,
+    /// Total retry budget, including backoff; `None` means no extra deadline.
+    pub total_timeout_secs: Option<u64>,
+    /// Maximum retries; `None` uses the gateway default.
+    pub max_retries: Option<u32>,
+    /// G13 pagination declaration. `None` means local offset with defaults.
+    pub pagination: Option<PaginationSpec>,
+    /// G14 `attachment` when the browser should download instead of render.
+    pub disposition: Option<String>,
+    /// Optional safe filename template (e.g. `{song}.zip`).
+    pub filename: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaginationMode {
+    UpstreamCursor,
+    LocalOffset,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaginationSpec {
+    pub mode: PaginationMode,
+    pub cursor_param: String,
+    pub limit_param: String,
+    pub next_cursor_path: Option<JsonPath>,
+    pub total_path: Option<JsonPath>,
+    pub max_limit: u32,
+    pub max_local_items: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -444,6 +473,12 @@ impl ResourceSpec {
             content_types: Vec::new(),
             max_bytes: None,
             shared: false,
+            timeout_secs: None,
+            total_timeout_secs: None,
+            max_retries: None,
+            pagination: None,
+            disposition: None,
+            filename: None,
         })
     }
 
@@ -465,6 +500,20 @@ impl ResourceSpec {
         }
         self.headers = headers;
         Ok(self)
+    }
+
+    /// Attaches timeout/retry overrides.
+    #[must_use]
+    pub fn with_timeout(
+        mut self,
+        timeout_secs: Option<u64>,
+        total_timeout_secs: Option<u64>,
+        max_retries: Option<u32>,
+    ) -> Self {
+        self.timeout_secs = timeout_secs;
+        self.total_timeout_secs = total_timeout_secs;
+        self.max_retries = max_retries;
+        self
     }
 
     /// Attaches the declarative view used by the normalized endpoint.
@@ -807,12 +856,14 @@ pub struct UpstreamPayload {
 
 pub struct AssetStream {
     pub content_type: String,
+    pub disposition: Option<String>,
     pub body: futures_util::stream::BoxStream<'static, Result<bytes::Bytes, UpstreamError>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetPayload {
     pub content_type: String,
+    pub disposition: Option<String>,
     pub body: bytes::Bytes,
 }
 
@@ -859,6 +910,14 @@ pub enum UpstreamError {
     NotFound,
     #[error("upstream rate limited")]
     RateLimited { retry_after_secs: Option<u64> },
+    /// The upstream is briefly busy (a 503 with `Retry-After`).
+    ///
+    /// Distinct from [`Self::Unavailable`]: the upstream is asking us to wait,
+    /// not reporting a failure that should open the breaker.
+    #[error("upstream busy")]
+    Busy { retry_after_secs: Option<u64> },
+    #[error("upstream timeout")]
+    Timeout,
     #[error("upstream unavailable")]
     Unavailable,
     #[error("upstream response contract changed")]
@@ -867,6 +926,9 @@ pub enum UpstreamError {
     Truncated,
     #[error("upstream rejected the request")]
     Rejected,
+    /// A 400/422 whose redacted body preview is available for diagnostics.
+    #[error("upstream rejected the request with details")]
+    RejectedWithDetail(String),
     #[error("upstream internal error")]
     Internal,
     /// INV-RES-01: the connector's in-flight byte budget is exhausted.
@@ -888,8 +950,11 @@ impl UpstreamError {
             | Self::InsufficientScope
             | Self::NotFound
             | Self::Rejected
+            | Self::RejectedWithDetail(_)
+            | Self::RateLimited { .. }
+            | Self::Busy { .. }
             | Self::Overloaded => FaultClass::Business,
-            Self::RateLimited { .. }
+            Self::Timeout
             | Self::Unavailable
             | Self::ContractChanged
             | Self::Truncated
@@ -1115,7 +1180,14 @@ mod tests {
                 retry_after_secs: Some(10)
             }
             .fault_class(),
-            FaultClass::Internal
+            FaultClass::Business
+        );
+        assert_eq!(
+            UpstreamError::Busy {
+                retry_after_secs: Some(10)
+            }
+            .fault_class(),
+            FaultClass::Business
         );
         assert_eq!(
             UpstreamError::Unavailable.fault_class(),

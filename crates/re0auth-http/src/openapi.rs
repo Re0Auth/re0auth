@@ -219,6 +219,22 @@ pub(crate) async fn serve_document(State(state): State<AppState>) -> Json<Value>
 /// wildcard paths so strict OpenAPI consumers never see both shapes.
 #[must_use]
 pub(crate) fn augment_document(mut base: Value, catalog: &Catalog) -> Value {
+    if let Some(components) = base
+        .get_mut("components")
+        .and_then(Value::as_object_mut)
+        .and_then(|components| components.get_mut("schemas"))
+        .and_then(Value::as_object_mut)
+    {
+        for connector in &catalog.connectors {
+            for resource in &connector.resources {
+                if let (Some(name), Some(schema)) = (&resource.data_schema, &resource.schema_json) {
+                    components
+                        .entry(name.clone())
+                        .or_insert_with(|| schema.clone());
+                }
+            }
+        }
+    }
     let Some(paths) = base.get_mut("paths").and_then(Value::as_object_mut) else {
         return base;
     };
@@ -581,6 +597,7 @@ mod tests {
                         path: "/api/v1/upstreams/phigros/save".to_string(),
                         raw_path: "/api/v1/raw/phigros/save".to_string(),
                         data_schema: Some("PhigrosQuerySaveData".to_string()),
+                        schema_json: None,
                         schema_url: Some("/api/v1/upstreams/phigros/save/schema".to_string()),
                         response: "json".to_string(),
                         content_types: Vec::new(),
@@ -640,6 +657,7 @@ mod tests {
                         path: "/api/v1/assets/phigros/jacket".to_string(),
                         raw_path: String::new(),
                         data_schema: None,
+                        schema_json: None,
                         schema_url: None,
                         response: "binary".to_string(),
                         content_types: vec!["image/png".to_string(), "image/webp".to_string()],
@@ -736,6 +754,7 @@ mod tests {
                 path: format!("/api/v1/upstreams/{connector}/{name}"),
                 raw_path: format!("/api/v1/raw/{connector}/{name}"),
                 data_schema: None,
+                schema_json: None,
                 schema_url: None,
                 response: "json".to_string(),
                 content_types: Vec::new(),
@@ -781,5 +800,50 @@ mod tests {
             "hex encoding must avoid simple concatenation collisions"
         );
         assert!(!paths.contains_key("/api/v1/upstreams/private/save"));
+    }
+
+    #[test]
+    fn deployment_derived_data_schemas_are_registered() {
+        use crate::catalog::{Catalog, CatalogConnector, CatalogResource};
+
+        let catalog = Catalog::new(vec![CatalogConnector {
+            id: "custom".to_string(),
+            display_name: "Custom".to_string(),
+            bindable: false,
+            openapi_public: true,
+            resources: vec![CatalogResource {
+                name: "scores".to_string(),
+                method: "get".to_string(),
+                upstream_method: "get".to_string(),
+                scope: "custom.read".to_string(),
+                path: "/api/v1/upstreams/custom/scores".to_string(),
+                raw_path: "/api/v1/raw/custom/scores".to_string(),
+                data_schema: Some("Custom_ScoresData".to_string()),
+                schema_json: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {"score": {"type": "integer"}},
+                    "required": ["score"]
+                })),
+                schema_url: Some("/api/v1/upstreams/custom/scores/schema".to_string()),
+                response: "json".to_string(),
+                content_types: Vec::new(),
+                max_bytes: None,
+                shared: false,
+                params: Vec::new(),
+                paginated: false,
+            }],
+        }]);
+        let document = super::augment_document(
+            serde_json::to_value(super::document()).expect("document"),
+            &catalog,
+        );
+        assert_eq!(
+            document["components"]["schemas"]["Custom_ScoresData"]["properties"]["score"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            document["paths"]["/api/v1/upstreams/custom/scores"]["get"]["x-re0auth-data-schema"],
+            "#/components/schemas/Custom_ScoresData"
+        );
     }
 }

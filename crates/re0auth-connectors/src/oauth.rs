@@ -785,6 +785,7 @@ mod s11_tests {
             status: 400,
             retry_after_secs: None,
             error_code: code.map(str::to_string),
+            body_preview: None,
         }
     }
 

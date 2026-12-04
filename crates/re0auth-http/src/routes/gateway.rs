@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use crate::catalog::{self, Catalog};
+use crate::catalog::Catalog;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
@@ -79,13 +79,16 @@ pub(crate) async fn resource_schema(
             "the resource is not configured",
         ));
     }
-    let schema = catalog::schema_json(&connector, &resource).ok_or_else(|| {
-        error_response(
-            StatusCode::NOT_FOUND,
-            "unknown_schema",
-            "no schema is declared for this resource",
-        )
-    })?;
+    let schema = state
+        .catalog
+        .schema_json(&connector, &resource)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::NOT_FOUND,
+                "unknown_schema",
+                "no schema is declared for this resource",
+            )
+        })?;
     Ok(Json(schema))
 }
 
@@ -221,9 +224,17 @@ pub(crate) async fn fetch_asset(
             ),
             other => gateway_error(other),
         })?;
-    let (content_type, body) = match asset {
-        AssetResponse::Buffered(payload) => (payload.content_type, Body::from(payload.body)),
-        AssetResponse::Streaming(stream) => (stream.content_type, Body::from_stream(stream.body)),
+    let (content_type, disposition, body) = match asset {
+        AssetResponse::Buffered(payload) => (
+            payload.content_type,
+            payload.disposition,
+            Body::from(payload.body),
+        ),
+        AssetResponse::Streaming(stream) => (
+            stream.content_type,
+            stream.disposition,
+            Body::from_stream(stream.body),
+        ),
     };
     let mut response = Response::new(body);
     response
@@ -233,6 +244,16 @@ pub(crate) async fn fetch_asset(
         header::X_CONTENT_TYPE_OPTIONS,
         header::HeaderValue::from_static("nosniff"),
     );
+    response
+        .headers_mut()
+        .insert(header::VARY, header::HeaderValue::from_static("Accept"));
+    if let Some(disposition) = disposition
+        && let Ok(value) = header::HeaderValue::from_str(&disposition)
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
     Ok(no_store(response))
 }
 

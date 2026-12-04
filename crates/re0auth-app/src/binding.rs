@@ -96,9 +96,9 @@ pub enum BindingError {
 impl From<UpstreamError> for BindingError {
     fn from(error: UpstreamError) -> Self {
         match error {
-            UpstreamError::CredentialExpired | UpstreamError::Rejected => {
-                Self::UpstreamRejected(error.to_string())
-            }
+            UpstreamError::CredentialExpired
+            | UpstreamError::Rejected
+            | UpstreamError::RejectedWithDetail(_) => Self::UpstreamRejected(error.to_string()),
             UpstreamError::InsufficientScope => Self::InsufficientScope,
             // `UpstreamError` is `#[non_exhaustive]`: a variant added later must
             // degrade into "the upstream is unhappy", never into a business

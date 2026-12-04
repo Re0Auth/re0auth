@@ -30,6 +30,14 @@ pub struct Metrics {
     rate_limit_denied: IntCounterVec,
     oauth_token_issued: IntCounterVec,
     refresh_rotations: IntCounter,
+    upstream_duration: HistogramVec,
+    upstream_retries: IntCounterVec,
+    upstream_circuit_state: GaugeVec,
+    upstream_circuit_trips: IntCounterVec,
+    upstream_inflight: GaugeVec,
+    upstream_capacity_rejected: IntCounterVec,
+    upstream_capacity_wait: HistogramVec,
+    upstream_rate_limited: IntCounterVec,
     gateway_series: Mutex<HashSet<(String, String)>>,
 }
 
@@ -107,6 +115,72 @@ impl Metrics {
             "Refresh-token rotations performed.",
         )
         .expect("valid refresh counter");
+        let upstream_duration = HistogramVec::new(
+            HistogramOpts::new(
+                "upstream_request_duration_seconds",
+                "Upstream request duration by connector, resource, and outcome.",
+            )
+            .buckets(vec![0.005, 0.025, 0.1, 0.5, 1.0, 5.0, 10.0]),
+            &["connector", "resource", "outcome"],
+        )
+        .expect("valid upstream duration");
+        let upstream_retries = IntCounterVec::new(
+            Opts::new(
+                "upstream_retries_total",
+                "Upstream retries by connector, resource, and reason.",
+            ),
+            &["connector", "resource", "reason"],
+        )
+        .expect("valid upstream retries");
+        let upstream_circuit_state = GaugeVec::new(
+            Opts::new(
+                "upstream_circuit_state",
+                "Breaker state: 0 closed, 1 half-open, 2 open.",
+            ),
+            &["connector"],
+        )
+        .expect("valid upstream circuit state");
+        let upstream_circuit_trips = IntCounterVec::new(
+            Opts::new(
+                "upstream_circuit_trips_total",
+                "Times a connector breaker transitioned into open.",
+            ),
+            &["connector"],
+        )
+        .expect("valid circuit trips");
+        let upstream_inflight = GaugeVec::new(
+            Opts::new(
+                "upstream_inflight_requests",
+                "In-flight upstream requests by connector.",
+            ),
+            &["connector"],
+        )
+        .expect("valid inflight gauge");
+        let upstream_capacity_rejected = IntCounterVec::new(
+            Opts::new(
+                "upstream_capacity_rejected_total",
+                "Requests refused by the local capacity gate.",
+            ),
+            &["connector", "resource"],
+        )
+        .expect("valid capacity counter");
+        let upstream_capacity_wait = HistogramVec::new(
+            HistogramOpts::new(
+                "upstream_capacity_wait_seconds",
+                "Time spent waiting for a local capacity permit.",
+            )
+            .buckets(vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1]),
+            &["connector"],
+        )
+        .expect("valid capacity wait histogram");
+        let upstream_rate_limited = IntCounterVec::new(
+            Opts::new(
+                "upstream_rate_limited_total",
+                "Upstream rate-limit replies.",
+            ),
+            &["connector", "resource"],
+        )
+        .expect("valid rate-limit counter");
 
         for metric in [
             Box::new(http_requests.clone()) as Box<dyn prometheus::core::Collector>,
@@ -118,6 +192,14 @@ impl Metrics {
             Box::new(rate_limit_denied.clone()),
             Box::new(oauth_token_issued.clone()),
             Box::new(refresh_rotations.clone()),
+            Box::new(upstream_duration.clone()),
+            Box::new(upstream_retries.clone()),
+            Box::new(upstream_circuit_state.clone()),
+            Box::new(upstream_circuit_trips.clone()),
+            Box::new(upstream_inflight.clone()),
+            Box::new(upstream_capacity_rejected.clone()),
+            Box::new(upstream_capacity_wait.clone()),
+            Box::new(upstream_rate_limited.clone()),
         ] {
             registry.register(metric).expect("unique metric");
         }
@@ -133,6 +215,14 @@ impl Metrics {
             rate_limit_denied,
             oauth_token_issued,
             refresh_rotations,
+            upstream_duration,
+            upstream_retries,
+            upstream_circuit_state,
+            upstream_circuit_trips,
+            upstream_inflight,
+            upstream_capacity_rejected,
+            upstream_capacity_wait,
+            upstream_rate_limited,
             gateway_series: Mutex::new(HashSet::new()),
         }
     }
@@ -184,6 +274,18 @@ impl Metrics {
         }
     }
 
+    pub(crate) fn set_upstream_circuit_state(&self, connector: &str, state: CircuitState) {
+        let connector = self.gateway_pair(connector, "").0;
+        let value = match state {
+            CircuitState::Open => 2.0,
+            CircuitState::HalfOpen => 1.0,
+            CircuitState::Closed => 0.0,
+        };
+        self.upstream_circuit_state
+            .with_label_values(&[&connector])
+            .set(value);
+    }
+
     /// Keeps the gateway labels bounded even when the path is caller-controlled.
     pub(crate) fn gateway_pair(&self, connector: &str, resource: &str) -> (String, String) {
         let mut seen = self
@@ -219,6 +321,67 @@ impl re0auth_api::ports::GatewayObserver for Metrics {
     fn cache_miss(&self, connector: &str, resource: &str) {
         let (connector, resource) = self.gateway_pair(connector, resource);
         self.gateway_cache_misses
+            .with_label_values(&[&connector, &resource])
+            .inc();
+    }
+
+    fn upstream_request(&self, connector: &str, resource: &str, outcome: &str, seconds: f64) {
+        let (connector, resource) = self.gateway_pair(connector, resource);
+        self.upstream_duration
+            .with_label_values(&[&connector, &resource, outcome])
+            .observe(seconds);
+    }
+
+    fn upstream_retry(&self, connector: &str, resource: &str, reason: &str) {
+        let (connector, resource) = self.gateway_pair(connector, resource);
+        self.upstream_retries
+            .with_label_values(&[&connector, &resource, reason])
+            .inc();
+    }
+
+    fn upstream_circuit_state(&self, connector: &str, state: &str) {
+        let connector = self.gateway_pair(connector, "").0;
+        let value = match state {
+            "open" => 2.0,
+            "half_open" => 1.0,
+            _ => 0.0,
+        };
+        self.upstream_circuit_state
+            .with_label_values(&[&connector])
+            .set(value);
+    }
+
+    fn upstream_circuit_trip(&self, connector: &str) {
+        let connector = self.gateway_pair(connector, "").0;
+        self.upstream_circuit_trips
+            .with_label_values(&[&connector])
+            .inc();
+    }
+
+    fn upstream_inflight(&self, connector: &str, delta: i64) {
+        let connector = self.gateway_pair(connector, "").0;
+        self.upstream_inflight
+            .with_label_values(&[&connector])
+            .add(delta as f64);
+    }
+
+    fn upstream_capacity_rejected(&self, connector: &str, resource: &str) {
+        let (connector, resource) = self.gateway_pair(connector, resource);
+        self.upstream_capacity_rejected
+            .with_label_values(&[&connector, &resource])
+            .inc();
+    }
+
+    fn upstream_capacity_wait(&self, connector: &str, seconds: f64) {
+        let connector = self.gateway_pair(connector, "").0;
+        self.upstream_capacity_wait
+            .with_label_values(&[&connector])
+            .observe(seconds);
+    }
+
+    fn upstream_rate_limited(&self, connector: &str, resource: &str) {
+        let (connector, resource) = self.gateway_pair(connector, resource);
+        self.upstream_rate_limited
             .with_label_values(&[&connector, &resource])
             .inc();
     }
@@ -272,10 +435,17 @@ pub(crate) async fn layer(
         // A 503 can mean circuit open OR the in-flight byte budget being full.
         // Report the breaker's actual state instead of inferring it from status.
         if let Some(gateway) = &state.gateway {
-            let open = gateway.circuit_state(connector) == CircuitState::Open;
+            let circuit = gateway.circuit_state(connector);
+            state
+                .metrics
+                .set_upstream_circuit_state(&connector_label, circuit);
             state.metrics.gauge(
                 "circuit_breaker_open",
-                if open { 1.0 } else { 0.0 },
+                if circuit == CircuitState::Open {
+                    1.0
+                } else {
+                    0.0
+                },
                 &[("connector", &connector_label)],
             );
         }
@@ -398,6 +568,43 @@ mod tests {
 #[cfg(test)]
 mod observer_tests {
     use super::*;
+
+    #[test]
+    fn upstream_observer_metrics_carry_labels() {
+        use re0auth_api::observer::GatewayObserver;
+
+        let metrics = Metrics::new();
+        metrics.upstream_request("phigros", "scores", "business", 0.02);
+        metrics.upstream_retry("phigros", "scores", "timeout");
+        metrics.upstream_inflight("phigros", 1);
+        metrics.upstream_capacity_rejected("phigros", "scores");
+        metrics.upstream_capacity_wait("phigros", 0.01);
+        metrics.upstream_rate_limited("phigros", "scores");
+
+        let rendered = metrics.render();
+        let cases = [
+            (
+                "upstream_request_duration_seconds_count",
+                "outcome=\"business\"",
+            ),
+            ("upstream_retries_total", "reason=\"timeout\""),
+            ("upstream_inflight_requests", "connector=\"phigros\""),
+            ("upstream_capacity_rejected_total", "resource=\"scores\""),
+            (
+                "upstream_capacity_wait_seconds_count",
+                "connector=\"phigros\"",
+            ),
+            ("upstream_rate_limited_total", "resource=\"scores\""),
+        ];
+        for (name, label) in cases {
+            let line = rendered
+                .lines()
+                .find(|line| line.starts_with(name))
+                .unwrap_or_else(|| panic!("missing {name} in:\n{rendered}"));
+            assert!(line.contains(label), "missing {label} in {line}");
+            assert!(line.ends_with(" 1"), "unexpected count in {line}");
+        }
+    }
 
     #[test]
     fn cache_observer_counts_and_circuit_gauge_can_reset() {

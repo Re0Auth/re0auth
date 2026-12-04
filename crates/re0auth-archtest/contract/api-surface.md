@@ -52,11 +52,12 @@
 | `endpoint_not_found` | 404 | 连接器上没有该资源 |
 | `raw_not_allowed` | 403 | 客户端无 `raw_access`，或令牌缺 `<connector>.raw.read` scope（INV-RAW-01 双闸门） |
 | `not_found` | 404 | 上游返回 404 |
-| `invalid_parameter` | 400 | 上游拒绝了我们发送的参数（上游 400/422）。业务类，不计熔断 |
+| `invalid_parameter` | 400 | 上游拒绝了我们发送的参数（上游 400/422），或分页 cursor/参数非法。业务类，不计熔断 |
 | `upstream_busy` | 503 | 熔断打开，响应应带 `Retry-After` |
 | `upstream_rate_limited` | 429 | 上游限流 |
 | `upstream_response_too_large` | 502 | 上游响应超过 4 MiB 被截断 |
-| `upstream_unavailable` | 502 | 上游不可达、超时或 5xx |
+| `upstream_unavailable` | 502 | 上游不可达或 5xx |
+| `upstream_timeout` | 504 | 单次或总预算耗尽（资源/连接器可覆盖） |
 | `upstream_contract_changed` | 502 | 上游 JSON 不满足资源配置声明的视图（路径缺失或类型不符） |
 | `account_banned` | 403 | 账号已被封禁（登录与网关两条入口都拒绝） |
 | `internal_error` | 500 | 服务端内部错误 |
@@ -92,7 +93,9 @@
 - `Retry-After`：**已实现**。限流产生的 429 与熔断/上游限流产生的 503/429 都带该头（`gateway_error()` 写入真实秒数，非正值下限 1 秒）。
 - `RateLimit-Limit`、`RateLimit-Policy`：**已实现**（仅 429 响应）。`RateLimit-Limit` 是实际生效的 burst，`RateLimit-Policy` 形如 `30;w=60`。
 - `RateLimit-Remaining`、`RateLimit-Reset`：**不实现，且是有意为之**。GCRA 把额度存在一个不透明的原子里，要给出剩余量只能另起一个计数器并行维护；两个写入者必然漂移，客户端会得到"还有额度"的错误信息。缺失比说谎好。限流命中的 responses 用 `Retry-After` 表达该等多久。
-- 分页：`limit`（默认 20，最大 100）+ `cursor`；响应带 `next_cursor`。**未实现**。
+- 分页：G13 已实现。列表资源支持上游游标透传与本地 offset；`limit` 默认 20，受资源 `max_limit` 限制；`cursor` 为版本化不透明令牌，响应带 `next_cursor`。
+- 二进制资产：G14 支持显式安全媒体白名单（图片、MP3/OGG/FLAC/WAV、PDF、ZIP），响应带 `Vary: Accept` 与 `X-Content-Type-Options: nosniff`；`attachment` 资源带 `Content-Disposition`。
+- problem+json 顶层可选 `upstream_detail`（G06）：仅在 `gateway.expose_upstream_detail = true` 时回显经白名单、脱敏、2 KiB 截断的上游 400/422 JSON。
 
 ## 附录 A：当前已实现的全部路由
 

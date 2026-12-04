@@ -30,6 +30,9 @@ pub struct Config {
     /// 绑定凭证的惰性推断阈值。
     #[serde(default)]
     pub binding_probe: BindingProbeConfig,
+    /// Gateway response behaviour.
+    #[serde(default)]
+    pub gateway: GatewayConfig,
     /// Retention windows (Q-032). Defaults are the decided policy.
     #[serde(default)]
     pub retention: RetentionConfig,
@@ -117,6 +120,9 @@ pub struct TimeoutsConfig {
     /// 单次上游调用的上限（秒）。
     #[serde(default = "default_upstream_secs")]
     pub upstream_secs: u64,
+    /// 流式资产响应体的独立上限（秒）。
+    #[serde(default = "default_asset_stream_secs")]
+    pub asset_stream_secs: u64,
 }
 
 impl Default for TimeoutsConfig {
@@ -124,6 +130,7 @@ impl Default for TimeoutsConfig {
         Self {
             request_secs: default_request_secs(),
             upstream_secs: default_upstream_secs(),
+            asset_stream_secs: default_asset_stream_secs(),
         }
     }
 }
@@ -134,6 +141,10 @@ fn default_request_secs() -> u64 {
 
 fn default_upstream_secs() -> u64 {
     10
+}
+
+fn default_asset_stream_secs() -> u64 {
+    60
 }
 
 fn default_master_key_version() -> u32 {
@@ -183,6 +194,21 @@ pub struct LimitsConfig {
     pub max_active_asset_loaders: usize,
     #[serde(default = "default_detached_deadline_secs")]
     pub detached_deadline_secs: u64,
+    /// Default in-flight request cap per connector; `0` is rejected.
+    #[serde(default = "default_max_inflight_requests")]
+    pub max_inflight_requests: usize,
+    /// How long a request may wait for a permit before 503; capped at 100 ms.
+    #[serde(default)]
+    pub request_wait_ms: u64,
+}
+
+/// Gateway response behaviour.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayConfig {
+    /// Repeat a redacted upstream 400/422 body as `upstream_detail`.
+    #[serde(default)]
+    pub expose_upstream_detail: bool,
 }
 
 /// Prometheus exposition settings.
@@ -314,6 +340,10 @@ fn default_detached_fill_concurrency() -> usize {
 }
 
 fn default_max_active_asset_loaders() -> usize {
+    32
+}
+
+fn default_max_inflight_requests() -> usize {
     32
 }
 
@@ -781,6 +811,15 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
     if cfg.limits.max_active_asset_loaders == 0 {
         anyhow::bail!("limits.max_active_asset_loaders must be > 0");
     }
+    if cfg.timeouts.asset_stream_secs == 0 {
+        anyhow::bail!("timeouts.asset_stream_secs must be > 0");
+    }
+    if cfg.limits.max_inflight_requests == 0 {
+        anyhow::bail!("limits.max_inflight_requests must be > 0");
+    }
+    if cfg.limits.request_wait_ms > 100 {
+        anyhow::bail!("limits.request_wait_ms must be <= 100");
+    }
     if cfg.cache.asset_negative_ttl_secs > 60 {
         anyhow::bail!("cache.asset_negative_ttl_secs must be between 0 and 60");
     }
@@ -909,6 +948,18 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
         if connector.id.trim().is_empty() {
             anyhow::bail!("connectors[].id is required");
         }
+        if connector.max_inflight_requests == Some(0) {
+            anyhow::bail!(
+                "connector {}: max_inflight_requests must be > 0",
+                connector.id
+            );
+        }
+        validate_timeout_overrides(
+            &format!("connector {}", connector.id),
+            connector.timeout_secs,
+            connector.total_timeout_secs,
+            connector.max_retries,
+        )?;
         if !seen.insert(connector.id.as_str()) {
             anyhow::bail!("duplicate connector id {}", connector.id);
         }
@@ -939,9 +990,50 @@ fn validate(cfg: &Config) -> anyhow::Result<()> {
             .header_specs()
             .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
         for resource in &connector.resources {
+            if resource.max_inflight_requests == Some(0) {
+                anyhow::bail!(
+                    "connector {} resource {}: max_inflight_requests must be > 0",
+                    connector.id,
+                    resource.name
+                );
+            }
+            validate_timeout_overrides(
+                &format!("connector {} resource {}", connector.id, resource.name),
+                resource.timeout_secs,
+                resource.total_timeout_secs,
+                resource.max_retries,
+            )?;
+            let timeout = resource
+                .timeout_secs
+                .or(connector.timeout_secs)
+                .unwrap_or(cfg.timeouts.upstream_secs);
+            let total = resource
+                .total_timeout_secs
+                .or(connector.total_timeout_secs)
+                .unwrap_or_else(|| {
+                    timeout
+                        .saturating_mul(2)
+                        .saturating_add(2)
+                        .min(cfg.timeouts.request_secs.saturating_sub(1))
+                });
+            if total < timeout || total >= cfg.timeouts.request_secs {
+                anyhow::bail!(
+                    "connector {} resource {}: total_timeout_secs ({total}) must be \
+                     between timeout_secs ({timeout}) and the inbound limit ({}); \
+                     adjust timeouts.request_secs",
+                    connector.id,
+                    resource.name,
+                    cfg.timeouts.request_secs
+                );
+            }
             let spec = resource
                 .to_spec()
-                .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
+                .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?
+                .with_timeout(
+                    Some(timeout),
+                    Some(total),
+                    resource.max_retries.or(connector.max_retries),
+                );
             let headers = connector
                 .resource_header_specs(resource)
                 .map_err(|error| anyhow::anyhow!("connector {}: {error}", connector.id))?;
@@ -978,3 +1070,23 @@ mod connector;
 
 #[cfg(test)]
 mod tests;
+
+fn validate_timeout_overrides(
+    label: &str,
+    timeout_secs: Option<u64>,
+    total_timeout_secs: Option<u64>,
+    max_retries: Option<u32>,
+) -> anyhow::Result<()> {
+    if timeout_secs == Some(0) || total_timeout_secs == Some(0) {
+        anyhow::bail!("{label}: timeout overrides must be positive");
+    }
+    if let (Some(per_attempt), Some(total)) = (timeout_secs, total_timeout_secs)
+        && total < per_attempt
+    {
+        anyhow::bail!("{label}: total_timeout_secs must be >= timeout_secs");
+    }
+    if max_retries.is_some_and(|retries| retries > 5) {
+        anyhow::bail!("{label}: max_retries must be at most 5");
+    }
+    Ok(())
+}

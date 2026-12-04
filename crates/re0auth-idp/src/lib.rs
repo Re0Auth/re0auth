@@ -701,6 +701,7 @@ mod tests {
             status,
             retry_after_secs: None,
             error_code: None,
+            body_preview: None,
         }
         .into()
     }

@@ -7,11 +7,9 @@ use re0auth_api::audit::{AccessSource, AccessTelemetry, AuditAction, SecurityFac
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::ExposeSecret;
-use serde::Serialize;
 use serde_json::Value;
 
 use re0auth_api::cache::{Cache, FailureCache};
@@ -23,15 +21,25 @@ use re0auth_api::ports::{
     Binding, BindingStatus, GatewayObserver, NoTelemetry, Storage, TelemetrySink, UserStatus,
 };
 use re0auth_api::secret::SecretSealer;
-use re0auth_api::view::{ViewOutput, ViewSpec};
 use re0auth_api::{AuditId, ClientId, Clock, ConnectorId, Re0Error, UserId};
-use re0auth_domain::gateway::{self, InvalidResource, ResourceField};
+use re0auth_domain::gateway::{self, ResourceField};
 use uuid::Uuid;
 
 use crate::circuit::{CircuitKey, CircuitState, CircuitTracker, Outcome, Probe};
 use crate::credentials::{CredentialError, CredentialSource};
 use crate::gateway_assets::AssetFlight;
-use crate::upstream_models::UpstreamData;
+
+mod error;
+mod retry;
+mod view;
+
+pub use error::GatewayError;
+pub use retry::RequestLimits;
+use retry::{InflightObserver, MAX_ATTEMPTS, fault_label, retry_delay, retry_reason, retryable};
+use view::{
+    CachedView, decode_cursor, effective_pagination, envelope_raw, page_body, pagination_spec,
+};
+pub use view::{Envelope, PageBody};
 
 #[derive(Clone, Debug)]
 pub struct GatewayRequest<'a> {
@@ -85,231 +93,6 @@ impl GatewayRequest<'_> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum GatewayError {
-    #[error("invalid request: {0}")]
-    InvalidRequest(&'static str),
-    #[error("invalid {0}")]
-    InvalidResource(InvalidResource),
-    #[error("insufficient scope")]
-    InsufficientScope,
-    #[error("binding required")]
-    BindingRequired,
-    #[error("binding needs reauthentication")]
-    BindingNeedsReauth,
-    #[error("binding is not active")]
-    BindingInactive,
-    #[error("binding has been revoked")]
-    BindingRevoked,
-    /// The upstream JSON does not satisfy the declared view (ADR-0049).
-    #[error("upstream response does not match the declared view")]
-    ContractChanged,
-    /// The account is banned (B15); checked on every data-plane read.
-    #[error("account is banned")]
-    AccountBanned,
-    #[error("connector not registered")]
-    ConnectorNotFound,
-    #[error("resource not registered on this connector")]
-    UnknownResource,
-    /// INV-RAW-01: the client is not approved for the raw view. Distinct from
-    /// `insufficient_scope` on purpose — the caller cannot fix this by asking
-    /// for another scope, because `raw_access` is an operator decision.
-    #[error("client is not allowed the raw view")]
-    RawNotAllowed,
-    #[error("asset accept header does not allow a configured content type")]
-    NotAcceptable,
-    #[error("circuit open")]
-    CircuitOpen { retry_after_secs: i64 },
-    #[error("upstream: {0}")]
-    Upstream(#[from] UpstreamError),
-    #[error("internal error")]
-    Internal,
-}
-
-/// One page of a list view, carried inside the envelope's `data`.
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct PageBody {
-    items: Vec<Value>,
-    next_cursor: Option<String>,
-}
-
-/// The B8 envelope (ADR-0049). Six fields, no more.
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct Envelope<'a> {
-    upstream: &'a str,
-    endpoint: &'a str,
-    fetched_at: i64,
-    request_id: Option<&'a str>,
-    stability: &'static str,
-    #[schema(value_type = UpstreamData)]
-    data: Value,
-}
-
-/// What the cache stores for a normalized resource.
-///
-/// `fetched_at` travels with the data so a cache hit can keep telling the truth
-/// about when the upstream was actually read.
-struct CachedView {
-    fetched_at: i64,
-    /// The view-applied JSON, already encoded.
-    ///
-    /// Keeping bytes (rather than a `Value`) means a cache hit splices the data
-    /// into the envelope instead of rebuilding the whole JSON tree.
-    data: bytes::Bytes,
-}
-
-const DEFAULT_PAGE_LIMIT: u32 = 20;
-const MAX_PAGE_LIMIT: u32 = 100;
-const MAX_ATTEMPTS: u32 = 3;
-const RETRY_BASE_MS: u64 = 100;
-
-/// Only transport failures are worth a second attempt.
-///
-/// Every business outcome (401/403/404/400/422) is permanent for this request,
-/// and a 500 was mapped to Internal before reaching here.
-fn retryable(error: &UpstreamError) -> bool {
-    matches!(error, UpstreamError::Unavailable)
-}
-
-/// Exponential backoff with jitter.
-///
-/// The jitter exists so instances that failed together do not retry together.
-/// It carries no business meaning, so it deliberately does not go through the
-/// clock port.
-fn retry_delay(attempt: u32) -> std::time::Duration {
-    let base = RETRY_BASE_MS << (attempt - 1).min(4);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::from(elapsed.subsec_nanos()))
-        .unwrap_or(0);
-    std::time::Duration::from_millis(base + nanos % (base + 1))
-}
-
-impl CachedView {
-    /// Parses the upstream body and applies the declared view.
-    fn from_body(
-        body: &[u8],
-        view: Option<&ViewSpec>,
-        fetched_at: i64,
-    ) -> Result<Self, GatewayError> {
-        let value: Value =
-            serde_json::from_slice(body).map_err(|_| GatewayError::ContractChanged)?;
-        let data = match view {
-            None => value,
-            Some(view) => match view
-                .apply(&value)
-                .map_err(|_| GatewayError::ContractChanged)?
-            {
-                ViewOutput::Single(value) => value,
-                ViewOutput::Items(items) => Value::Array(items),
-            },
-        };
-        let data =
-            bytes::Bytes::from(serde_json::to_vec(&data).map_err(|_| GatewayError::Internal)?);
-        Ok(Self { fetched_at, data })
-    }
-
-    /// `[fetched_at: i64 BE][data JSON]`.
-    ///
-    /// A hand-rolled header rather than a JSON wrapper: the point is to avoid
-    /// re-serialising the view on the way into the cache.
-    fn encode(&self) -> Result<bytes::Bytes, GatewayError> {
-        let mut out = bytes::BytesMut::with_capacity(8 + self.data.len());
-        out.extend_from_slice(&self.fetched_at.to_be_bytes());
-        out.extend_from_slice(&self.data);
-        Ok(out.freeze())
-    }
-
-    fn decode(body: bytes::Bytes) -> Result<Self, GatewayError> {
-        if body.len() < 8 {
-            return Err(GatewayError::Internal);
-        }
-        let fetched_at =
-            i64::from_be_bytes(body[..8].try_into().map_err(|_| GatewayError::Internal)?);
-        Ok(Self {
-            fetched_at,
-            data: body.slice(8..),
-        })
-    }
-}
-
-fn page_body(pagination: &Pagination, items: &[Value]) -> Result<PageBody, GatewayError> {
-    let limit = usize::try_from(pagination.limit.unwrap_or(DEFAULT_PAGE_LIMIT))
-        .map_err(|_| GatewayError::Internal)?;
-    let offset = match &pagination.cursor {
-        None => 0,
-        Some(raw) => decode_cursor(raw)?,
-    };
-    let start = offset.min(items.len());
-    let end = start.saturating_add(limit).min(items.len());
-    let next_cursor = (end < items.len()).then(|| encode_cursor(end));
-    Ok(PageBody {
-        items: items[start..end].to_vec(),
-        next_cursor,
-    })
-}
-
-fn encode_cursor(offset: usize) -> String {
-    URL_SAFE_NO_PAD.encode(offset.to_string())
-}
-
-fn decode_cursor(raw: &str) -> Result<usize, GatewayError> {
-    let invalid = || GatewayError::InvalidRequest("cursor is invalid");
-    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
-    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-    text.parse().map_err(|_| invalid())
-}
-
-impl GatewayError {
-    /// Only internal failures feed metrics and breakers (INV-GW-03).
-    #[must_use]
-    pub fn fault_class(&self) -> FaultClass {
-        match self {
-            Self::Upstream(error) => error.fault_class(),
-            Self::Internal => FaultClass::Internal,
-            _ => FaultClass::Business,
-        }
-    }
-
-    #[must_use]
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidRequest(_) | Self::InvalidResource(_) => "invalid_request",
-            Self::InsufficientScope => "insufficient_scope",
-            Self::BindingRequired => "binding_required",
-            Self::BindingNeedsReauth => "upstream_needs_reauth",
-            Self::BindingInactive => "access_denied",
-            Self::BindingRevoked => "binding_revoked",
-            Self::ContractChanged => "upstream_contract_changed",
-            Self::AccountBanned => "account_banned",
-            Self::ConnectorNotFound => "unknown_connector",
-            Self::UnknownResource => "endpoint_not_found",
-            Self::RawNotAllowed => "raw_not_allowed",
-            Self::NotAcceptable => "not_acceptable",
-            Self::CircuitOpen { .. } => "upstream_busy",
-            Self::Upstream(UpstreamError::CredentialExpired) => "upstream_needs_reauth",
-            Self::Upstream(UpstreamError::InsufficientScope) => "insufficient_scope",
-            Self::Upstream(UpstreamError::NotFound) => "not_found",
-            Self::Upstream(UpstreamError::ContractChanged) => "upstream_contract_changed",
-            Self::Upstream(UpstreamError::RateLimited { .. }) => "upstream_rate_limited",
-            Self::Upstream(UpstreamError::Truncated) => "upstream_response_too_large",
-            // The upstream refused the parameters we sent. That is a request
-            // problem on this endpoint, not a broken upstream, and it must not
-            // share `upstream_unavailable` — that would read as "the upstream is
-            // down" and send operators looking in the wrong place.
-            Self::Upstream(UpstreamError::Rejected) => "invalid_parameter",
-            // INV-RES-01: distinct from `upstream_unavailable` on purpose. The
-            // upstream is healthy; we refused the request before sending it. An
-            // operator who sees `upstream_unavailable` here would investigate the
-            // wrong system.
-            Self::Upstream(UpstreamError::Overloaded) => "upstream_capacity_exhausted",
-            Self::Upstream(_) => "upstream_unavailable",
-            Self::Internal => "internal_error",
-        }
-    }
-}
-
 /// Maps a connector's configured name to its id. The name is part of the public
 /// URL, so the id must be stable across restarts and deploys; a name-based
 /// UUIDv5 gives the same value every time without persisting a lookup table.
@@ -347,6 +130,7 @@ pub struct GatewayService {
     credentials: Option<Arc<dyn CredentialSource>>,
     /// Exact hit/miss counters. Optional so embedded uses stay dependency-free.
     observer: Arc<dyn GatewayObserver>,
+    request_limits: Arc<RequestLimits>,
     asset_cache: Arc<dyn Cache>,
     failure_cache: Option<Arc<dyn FailureCache>>,
     flights: FlightMap,
@@ -356,6 +140,7 @@ pub struct GatewayService {
     asset_acquire_timeout: std::time::Duration,
     asset_negative_ttl: std::time::Duration,
     asset_spawner: Option<crate::asset_runtime::SharedAssetTaskSpawner>,
+    expose_upstream_detail: bool,
 }
 
 /// Applies the resource's declarative allow-list to the complete raw query map.
@@ -397,8 +182,15 @@ fn validate_params(
         validated.insert(param.name.clone(), value);
     }
 
+    let page_names = allow_pagination.then(|| {
+        let spec = spec.pagination.as_ref();
+        (
+            spec.map_or("limit", |spec| spec.limit_param.as_str()),
+            spec.map_or("cursor", |spec| spec.cursor_param.as_str()),
+        )
+    });
     for key in supplied.keys() {
-        if allow_pagination && matches!(key.as_str(), "limit" | "cursor") {
+        if page_names.is_some_and(|(limit, cursor)| key == limit || key == cursor) {
             continue;
         }
         if !spec.params.iter().any(|param| param.name == *key) {
@@ -515,6 +307,7 @@ impl GatewayService {
             telemetry: Arc::new(NoTelemetry),
             credentials: None,
             observer: Arc::new(re0auth_api::ports::NoGatewayObserver),
+            request_limits: Arc::new(RequestLimits::default()),
             asset_cache: Arc::new(re0auth_api::cache::NoCache),
             failure_cache: None,
             flights: Arc::new(parking_lot::Mutex::new(HashMap::new())),
@@ -524,6 +317,7 @@ impl GatewayService {
             asset_acquire_timeout: std::time::Duration::from_secs(30),
             asset_negative_ttl: std::time::Duration::from_secs(5),
             asset_spawner: None,
+            expose_upstream_detail: false,
         }
     }
 
@@ -531,6 +325,13 @@ impl GatewayService {
     #[must_use]
     pub fn with_observer(mut self, observer: Arc<dyn GatewayObserver>) -> Self {
         self.observer = observer;
+        self
+    }
+
+    /// Sets the local request-concurrency limits.
+    #[must_use]
+    pub fn with_request_limits(mut self, limits: Arc<RequestLimits>) -> Self {
+        self.request_limits = limits;
         self
     }
 
@@ -579,6 +380,13 @@ impl GatewayService {
     /// Separate from [`Self::new`] so existing wiring keeps compiling without
     /// opting in, and so the default is "cache nothing" rather than a silent
     /// behaviour change.
+    /// Operationally opt-in: upstream error bodies can carry user data.
+    #[must_use]
+    pub fn with_upstream_detail(mut self, expose: bool) -> Self {
+        self.expose_upstream_detail = expose;
+        self
+    }
+
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn Cache>, ttl: std::time::Duration) -> Self {
         self.cache = cache;
@@ -606,6 +414,14 @@ impl GatewayService {
         self.global_loaders = Arc::new(tokio::sync::Semaphore::new(max_active_loaders));
         self.asset_deadline = detached_deadline.max(upstream_timeout.saturating_mul(2));
         self.asset_acquire_timeout = request_timeout;
+        self
+    }
+
+    /// Gives streaming assets their own body deadline, independent of the
+    /// short JSON attempt timeout.
+    #[must_use]
+    pub fn with_asset_stream_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.asset_deadline = self.asset_deadline.max(timeout);
         self
     }
 
@@ -650,20 +466,40 @@ impl GatewayService {
             .view
             .as_ref()
             .is_some_and(|view| view.items_path.is_some());
-        let wants_page = request.pagination.limit.is_some() || request.pagination.cursor.is_some();
+        let page = effective_pagination(&spec, request);
+        let wants_page = page.limit.is_some() || page.cursor.is_some();
         if wants_page && (request.raw || !list_view) {
             return Err(GatewayError::InvalidRequest(
                 "pagination is only available for list resources",
             ));
         }
-        if let Some(limit) = request.pagination.limit
-            && !(1..=MAX_PAGE_LIMIT).contains(&limit)
+        let page_spec = spec
+            .pagination
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| pagination_spec(&spec));
+        if let Some(limit) = page.limit
+            && !(1..=page_spec.max_limit).contains(&limit)
         {
             return Err(GatewayError::InvalidRequest(
                 "limit must be between 1 and 100",
             ));
         }
-        let params = validate_params(&spec, request.params, list_view)?;
+        let mut params = validate_params(&spec, request.params, list_view)?;
+        if page_spec.mode == re0auth_api::connector::PaginationMode::UpstreamCursor {
+            if let Some(limit) = page.limit {
+                params.insert(
+                    page_spec.limit_param.clone(),
+                    re0auth_api::connector::ValidatedParamValue::Integer(i64::from(limit)),
+                );
+            }
+            if let Some(raw) = &page.cursor {
+                params.insert(
+                    page_spec.cursor_param.clone(),
+                    re0auth_api::connector::ValidatedParamValue::String(decode_cursor(raw, "u")?),
+                );
+            }
+        }
         if spec.shared {
             let cache_key =
                 re0auth_api::cache::key_shared(&endpoint.name, request.resource, &params);
@@ -722,6 +558,22 @@ impl GatewayService {
         &self,
         request: GatewayRequest<'_>,
     ) -> Result<UpstreamPayload, GatewayError> {
+        let result = self.fetch_inner(request).await;
+        if self.expose_upstream_detail {
+            return result;
+        }
+        result.map_err(|error| match error {
+            GatewayError::Upstream(UpstreamError::RejectedWithDetail(_)) => {
+                GatewayError::Upstream(UpstreamError::Rejected)
+            }
+            other => other,
+        })
+    }
+
+    async fn fetch_inner(
+        &self,
+        request: GatewayRequest<'_>,
+    ) -> Result<UpstreamPayload, GatewayError> {
         let AuthorizedFetch {
             endpoint,
             spec,
@@ -741,7 +593,7 @@ impl GatewayService {
                 let snapshot = CachedView::decode(cached.body_bytes())?;
                 self.observer.cache_hit(&endpoint.name, request.resource);
                 self.record_access(&request, &endpoint, AccessSource::Cache, 0);
-                return self.normalized(&request, &endpoint, list_view, snapshot);
+                return self.normalized(&request, &endpoint, &spec, list_view, snapshot);
             }
             self.observer.cache_miss(&endpoint.name, request.resource);
         }
@@ -756,7 +608,7 @@ impl GatewayService {
             let resource = ResourceRequest::new(request.resource, subject).with_params(params);
             let started = std::time::Instant::now();
             return match self
-                .fetch_with_retry(&endpoint, &sub_token, &resource, spec.idempotent)
+                .fetch_with_retry(&endpoint, &sub_token, &resource, &spec, spec.idempotent)
                 .await
             {
                 Ok(payload) => {
@@ -775,7 +627,12 @@ impl GatewayService {
                     .await
                 }
                 Err(error) => {
-                    connector_probe.settle(Outcome::from_fault_class(error.fault_class()), now);
+                    self.settle_connector(
+                        &endpoint.name,
+                        &mut connector_probe,
+                        Outcome::from_fault_class(error.fault_class()),
+                        now,
+                    );
                     Err(error.into())
                 }
             };
@@ -800,7 +657,7 @@ impl GatewayService {
         let resource = ResourceRequest::new(request.resource, subject).with_params(params);
         let started = std::time::Instant::now();
         match self
-            .fetch_with_retry(&endpoint, &sub_token, &resource, spec.idempotent)
+            .fetch_with_retry(&endpoint, &sub_token, &resource, &spec, spec.idempotent)
             .await
         {
             Ok(payload) => {
@@ -828,7 +685,13 @@ impl GatewayService {
                     {
                         Ok(token) => {
                             match self
-                                .fetch_with_retry(&endpoint, &token, &resource, spec.idempotent)
+                                .fetch_with_retry(
+                                    &endpoint,
+                                    &token,
+                                    &resource,
+                                    &spec,
+                                    spec.idempotent,
+                                )
                                 .await
                             {
                                 Ok(payload) => {
@@ -862,7 +725,12 @@ impl GatewayService {
                             }
                         }
                         Err(CredentialError::NeedsReauth) => {
-                            connector_probe.settle(Outcome::Business, now);
+                            self.settle_connector(
+                                &binding.upstream_id,
+                                &mut connector_probe,
+                                Outcome::Business,
+                                now,
+                            );
                             binding_probe.settle(Outcome::Business, now);
                             self.mark_needs_reauth(
                                 &binding,
@@ -886,7 +754,12 @@ impl GatewayService {
                             return Err(UpstreamError::Unavailable.into());
                         }
                         Err(CredentialError::Internal) => {
-                            connector_probe.settle(Outcome::Internal, now);
+                            self.settle_connector(
+                                &binding.upstream_id,
+                                &mut connector_probe,
+                                Outcome::Internal,
+                                now,
+                            );
                             binding_probe.settle(Outcome::Internal, now);
                             return Err(GatewayError::Internal);
                         }
@@ -984,10 +857,10 @@ impl GatewayService {
             // would refuse that one binding for 30 minutes over a problem that
             // is not specific to it. The binding claim is dropped unsettled,
             // which hands its slot back without opening anything.
-            connector_probe.settle(Outcome::Internal, now);
+            self.settle_connector(&endpoint.name, connector_probe, Outcome::Internal, now);
             return Err(UpstreamError::Truncated.into());
         }
-        connector_probe.settle(Outcome::Success, now);
+        self.settle_connector(&endpoint.name, connector_probe, Outcome::Success, now);
         if let Some(binding_probe) = binding_probe {
             binding_probe.settle(Outcome::Success, now);
         }
@@ -1000,7 +873,12 @@ impl GatewayService {
         }
         // The upstream itself answered fine, so the success is settled above; a
         // view mismatch is business-class and never feeds the breaker (ADR-0049).
-        let snapshot = CachedView::from_body(&payload.body, spec.view.as_ref(), now)?;
+        let snapshot = CachedView::from_body(
+            &payload.body,
+            spec.view.as_ref(),
+            spec.pagination.as_ref(),
+            now,
+        )?;
         let encoded = snapshot.encode()?;
         // Only a complete response is cached. A truncated one is rejected above,
         // so reaching here means the body is whole.
@@ -1013,7 +891,7 @@ impl GatewayService {
             .await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.record_access(request, endpoint, AccessSource::Upstream, latency_ms);
-        self.normalized(request, endpoint, list_view, snapshot)
+        self.normalized(request, endpoint, spec, list_view, snapshot)
     }
 
     /// Retries an idempotent read on transport failures (F-4).
@@ -1027,18 +905,134 @@ impl GatewayService {
         endpoint: &ConnectorEndpoint,
         token: &re0auth_api::SecretString,
         resource: &ResourceRequest,
+        spec: &ResourceSpec,
         idempotent: bool,
     ) -> Result<UpstreamPayload, UpstreamError> {
+        self.observer.upstream_inflight(&endpoint.name, 1);
+        let _inflight = InflightObserver {
+            observer: Arc::clone(&self.observer),
+            connector: endpoint.name.clone(),
+        };
         let mut attempt = 1;
+        let max_attempts = spec
+            .max_retries
+            .unwrap_or(MAX_ATTEMPTS - 1)
+            .min(5)
+            .saturating_add(1);
+        let deadline = spec
+            .total_timeout_secs
+            .map(|seconds| std::time::Instant::now() + Duration::from_secs(seconds));
         loop {
-            match self.broker.fetch_raw_data(endpoint, token, resource).await {
+            if deadline.is_some_and(|deadline| {
+                deadline.saturating_duration_since(std::time::Instant::now())
+                    < Duration::from_millis(50)
+            }) {
+                return Err(UpstreamError::Timeout);
+            }
+            let permit_started = std::time::Instant::now();
+            let permit = match self
+                .request_limits
+                .acquire(&endpoint.name, &resource.resource)
+                .await
+            {
+                Ok(permit) => permit,
+                Err(()) => {
+                    self.observer
+                        .upstream_capacity_rejected(&endpoint.name, &resource.resource);
+                    return Err(UpstreamError::Overloaded);
+                }
+            };
+            let started = std::time::Instant::now();
+            let fetch = self.broker.fetch_raw_data(endpoint, token, resource);
+            let result = if let Some(seconds) = spec.timeout_secs {
+                match tokio::time::timeout(Duration::from_secs(seconds), fetch).await {
+                    Ok(result) => result,
+                    Err(_) => Err(UpstreamError::Timeout),
+                }
+            } else {
+                fetch.await
+            };
+            drop(permit);
+            let waited = permit_started.elapsed();
+            if !waited.is_zero() {
+                self.observer
+                    .upstream_capacity_wait(&endpoint.name, waited.as_secs_f64());
+            }
+            if let Err(UpstreamError::RejectedWithDetail(detail)) = &result {
+                tracing::warn!(
+                    connector = %endpoint.name,
+                    resource = %resource.resource,
+                    upstream_body_preview = %detail,
+                    "upstream rejected the request"
+                );
+            }
+            let outcome = match &result {
+                Ok(_) => "success",
+                Err(error) => fault_label(error),
+            };
+            self.observer.upstream_request(
+                &endpoint.name,
+                &resource.resource,
+                outcome,
+                started.elapsed().as_secs_f64(),
+            );
+            match result {
                 Ok(payload) => return Ok(payload),
-                Err(error) if idempotent && attempt < MAX_ATTEMPTS && retryable(&error) => {
-                    tokio::time::sleep(retry_delay(attempt)).await;
+                Err(error) if idempotent && attempt < max_attempts && retryable(&error) => {
+                    if matches!(error, UpstreamError::RateLimited { .. }) {
+                        self.observer
+                            .upstream_rate_limited(&endpoint.name, &resource.resource);
+                    }
+                    if matches!(error, UpstreamError::Overloaded) {
+                        self.observer
+                            .upstream_capacity_rejected(&endpoint.name, &resource.resource);
+                    }
+                    self.observer.upstream_retry(
+                        &endpoint.name,
+                        &resource.resource,
+                        retry_reason(&error),
+                    );
+                    let Some(delay) = retry_delay(&error, attempt) else {
+                        return Err(error);
+                    };
+                    if deadline.is_some_and(|deadline| {
+                        deadline.saturating_duration_since(std::time::Instant::now()) <= delay
+                    }) {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if matches!(error, UpstreamError::RateLimited { .. }) {
+                        self.observer
+                            .upstream_rate_limited(&endpoint.name, &resource.resource);
+                    }
+                    if matches!(error, UpstreamError::Overloaded) {
+                        self.observer
+                            .upstream_capacity_rejected(&endpoint.name, &resource.resource);
+                    }
+                    return Err(error);
+                }
             }
+        }
+    }
+
+    fn settle_connector(&self, connector: &str, probe: &mut Probe, outcome: Outcome, now: i64) {
+        let opened = probe.settle(outcome, now);
+        let state = self
+            .circuit
+            .state(&CircuitKey::Connector(connector_id_for_name(connector)));
+        self.observer.upstream_circuit_state(
+            connector,
+            match state {
+                CircuitState::Closed => "closed",
+                CircuitState::Open => "open",
+                CircuitState::HalfOpen => "half_open",
+            },
+        );
+        if opened {
+            self.observer.upstream_circuit_trip(connector);
         }
     }
 
@@ -1047,6 +1041,7 @@ impl GatewayService {
         &self,
         request: &GatewayRequest<'_>,
         endpoint: &ConnectorEndpoint,
+        spec: &ResourceSpec,
         list_view: bool,
         snapshot: CachedView,
     ) -> Result<UpstreamPayload, GatewayError> {
@@ -1054,7 +1049,12 @@ impl GatewayService {
             let value: Value =
                 serde_json::from_slice(&snapshot.data).map_err(|_| GatewayError::Internal)?;
             let items = value.as_array().ok_or(GatewayError::Internal)?;
-            let page = page_body(&request.pagination, items)?;
+            let page = page_body(
+                &effective_pagination(spec, request),
+                &pagination_spec(spec),
+                items,
+                snapshot.next_cursor.clone(),
+            )?;
             let data = serde_json::to_value(page).map_err(|_| GatewayError::Internal)?;
             let envelope = Envelope {
                 upstream: &endpoint.name,
@@ -1126,7 +1126,12 @@ impl GatewayService {
         match error.fault_class() {
             FaultClass::Business => {
                 // A 4xx still proves reachability: close any open probe.
-                connector_probe.settle(Outcome::Business, now);
+                self.settle_connector(
+                    &binding.upstream_id,
+                    connector_probe,
+                    Outcome::Business,
+                    now,
+                );
                 binding_probe.settle(Outcome::Business, now);
                 if error.binding_action() == BindingAction::NeedsReauth {
                     self.mark_needs_reauth(binding, "upstream_401", now, correlation_id)
@@ -1134,7 +1139,12 @@ impl GatewayService {
                 }
             }
             FaultClass::Internal => {
-                connector_probe.settle(Outcome::Internal, now);
+                self.settle_connector(
+                    &binding.upstream_id,
+                    connector_probe,
+                    Outcome::Internal,
+                    now,
+                );
                 // The binding key was admitted for this request, so it must be
                 // settled too. Leaving it half-open holds its probe slot and
                 // rejects every later request for this binding — a permanent
@@ -1358,53 +1368,6 @@ mod p03_tests {
         )]);
         assert!(validate_params(&spec, &query, false).is_err());
     }
-
-    #[test]
-    fn p03_pagination_slices_without_cloning_the_whole_list() {
-        let items: Vec<Value> = (0..50)
-            .map(|index| serde_json::json!({ "index": index }))
-            .collect();
-        let page = page_body(
-            &Pagination {
-                limit: Some(10),
-                cursor: None,
-            },
-            &items,
-        )
-        .expect("page");
-        assert_eq!(page.items.len(), 10);
-        assert_eq!(page.items[0]["index"], 0);
-        assert!(page.next_cursor.is_some());
-    }
-}
-
-/// Builds the envelope around already-encoded view bytes.
-///
-/// String fields go through `serde_json::to_string`; the data is valid JSON by
-/// construction (it was serialised once on the way into the cache).
-fn envelope_raw(
-    upstream: &str,
-    endpoint: &str,
-    fetched_at: i64,
-    request_id: Option<&str>,
-    data: &[u8],
-) -> Result<Vec<u8>, GatewayError> {
-    let upstream = serde_json::to_string(upstream).map_err(|_| GatewayError::Internal)?;
-    let endpoint = serde_json::to_string(endpoint).map_err(|_| GatewayError::Internal)?;
-    let request_id = match request_id {
-        Some(id) => serde_json::to_string(id).map_err(|_| GatewayError::Internal)?,
-        None => "null".to_string(),
-    };
-    let mut out = Vec::with_capacity(128 + data.len());
-    out.extend_from_slice(
-        format!(
-            r#"{{"upstream":{upstream},"endpoint":{endpoint},"fetched_at":{fetched_at},"request_id":{request_id},"stability":"declared","data":"#
-        )
-        .as_bytes(),
-    );
-    out.extend_from_slice(data);
-    out.push(b'}');
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1416,6 +1379,7 @@ mod p01_tests {
     fn p01_cached_bytes_round_trip_and_splice_into_valid_json() {
         let cached = CachedView {
             fetched_at: 1_700_000_000,
+            next_cursor: None,
             data: bytes::Bytes::from_static(br#"{"score":42}"#),
         };
         let encoded = cached.encode().expect("encode");
@@ -1445,6 +1409,7 @@ mod p01_tests {
         ) {
             let view = CachedView {
                 fetched_at,
+                next_cursor: None,
                 data: bytes::Bytes::from(data.clone()),
             };
             let decoded = CachedView::decode(view.encode().expect("encode"))

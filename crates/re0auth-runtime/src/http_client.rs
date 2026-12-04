@@ -72,6 +72,8 @@ pub struct UpstreamStatus {
     /// configuration is wrong) are both 400s; without this distinction every
     /// one of them would flip the user's binding to "needs reauthorization".
     pub error_code: Option<String>,
+    /// Redacted, truncated JSON preview for 400/422 diagnostics.
+    pub body_preview: Option<String>,
 }
 
 impl std::fmt::Display for UpstreamStatus {
@@ -676,6 +678,147 @@ async fn read_limited(mut response: reqwest::Response, limit: usize) -> anyhow::
 /// authorization code answered with `400 invalid_grant` then reaches the user as
 /// `503 idp_unavailable` — the client is told to retry a request that will never
 /// succeed, because the fault was theirs.
+/// Keeps only the documented top-level error keys and bounds the result.
+const PREVIEW_KEYS: &[&str] = &[
+    "error",
+    "error_description",
+    "message",
+    "title",
+    "detail",
+    "errors",
+];
+const PREVIEW_MAX_NODES: usize = 32;
+const PREVIEW_MAX_DEPTH: usize = 3;
+const PREVIEW_MAX_STRING: usize = 256;
+
+fn preview_json(value: &serde_json::Value) -> Option<String> {
+    let object = value.as_object()?;
+    let mut nodes = 0;
+    let mut out = serde_json::Map::new();
+    for key in PREVIEW_KEYS {
+        let Some(value) = object.get(*key) else {
+            continue;
+        };
+        if let Some(value) = sanitize_value(value, 1, &mut nodes) {
+            out.insert((*key).to_string(), value);
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let text = serde_json::to_string(&serde_json::Value::Object(out)).ok()?;
+    Some(truncate_chars(&text, 2 * 1024))
+}
+
+fn sanitize_value(
+    value: &serde_json::Value,
+    depth: usize,
+    nodes: &mut usize,
+) -> Option<serde_json::Value> {
+    if depth > PREVIEW_MAX_DEPTH || *nodes >= PREVIEW_MAX_NODES {
+        return None;
+    }
+    *nodes += 1;
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut out = serde_json::Map::new();
+            for (key, value) in object {
+                if is_sensitive_key(key) {
+                    continue;
+                }
+                if let Some(value) = sanitize_value(value, depth + 1, nodes) {
+                    out.insert(key.clone(), value);
+                }
+            }
+            Some(serde_json::Value::Object(out))
+        }
+        serde_json::Value::Array(items) => Some(serde_json::Value::Array(
+            items
+                .iter()
+                .filter_map(|item| sanitize_value(item, depth + 1, nodes))
+                .collect(),
+        )),
+        serde_json::Value::String(text) => Some(serde_json::Value::String(truncate_chars(
+            &redact_text(text),
+            PREVIEW_MAX_STRING,
+        ))),
+        other => Some(other.clone()),
+    }
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    [
+        "authorization",
+        "token",
+        "password",
+        "passwd",
+        "secret",
+        "cookie",
+        "credential",
+        "api_key",
+        "apikey",
+        "session",
+        "bearer",
+        "private_key",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
+}
+
+fn redact_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, part) in text.split_inclusive(char::is_whitespace).enumerate() {
+        let _ = index;
+        if part.strip_prefix("Bearer ").is_some() {
+            out.push_str("Bearer [REDACTED]");
+            if part.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            continue;
+        }
+        let trimmed = part.trim_end();
+        let jwt = trimmed.starts_with("eyJ") && trimmed.split('.').count() == 3;
+        if jwt {
+            out.push_str("[REDACTED]");
+            out.push_str(&part[trimmed.len()..]);
+            continue;
+        }
+        out.push_str(&redact_url_secrets(part));
+    }
+    out
+}
+
+fn redact_url_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    for key in ["token=", "key=", "secret="] {
+        let mut search = 0;
+        while let Some(found) = out[search..].find(key) {
+            let value_start = search + found + key.len();
+            let value_end = out[value_start..]
+                .find(|c: char| c == '&' || c.is_whitespace())
+                .map_or(out.len(), |offset| value_start + offset);
+            if value_end > value_start {
+                out.replace_range(value_start..value_end, "[REDACTED]");
+            }
+            search = value_start + "[REDACTED]".len();
+            if search >= out.len() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str("...");
+    out
+}
+
 async fn ensure_success(response: reqwest::Response) -> anyhow::Result<reqwest::Response> {
     if response.status().is_success() {
         return Ok(response);
@@ -685,18 +828,18 @@ async fn ensure_success(response: reqwest::Response) -> anyhow::Result<reqwest::
     // Read a bounded prefix: the body is attacker-controlled and the only thing
     // wanted from it is the OAuth `error` member.
     let body = read_limited(response, 8 * 1024).await.unwrap_or_default();
-    let error_code = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        });
+    let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let error_code = parsed
+        .as_ref()
+        .and_then(|value| value.get("error"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let body_preview = parsed.as_ref().and_then(preview_json);
     Err(UpstreamStatus {
         status,
         retry_after_secs,
         error_code,
+        body_preview,
     }
     .into())
 }
@@ -710,6 +853,7 @@ fn status_error(response: &reqwest::Response) -> UpstreamStatus {
         status: response.status().as_u16(),
         retry_after_secs: retry_after_secs(response),
         error_code: None,
+        body_preview: None,
     }
 }
 
@@ -734,6 +878,23 @@ pub type SharedGuard = Arc<GuardedClient>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_drops_credentials_and_stays_bounded() {
+        let value = serde_json::json!({
+            "error": "bad input",
+            "access_token": "do-not-leak",
+            "nested": {"password": "do-not-leak", "ok": 1},
+            "message": "Bearer abc.def https://x.test?token=secret-value eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "long": "x".repeat(4096),
+        });
+        let preview = preview_json(&value).expect("preview");
+        assert!(!preview.contains("do-not-leak"));
+        assert!(!preview.contains("secret-value"));
+        assert!(!preview.contains("eyJhbGci"));
+        assert!(preview.contains("bad input"));
+        assert!(preview.len() <= 2 * 1024 + 3);
+    }
 
     #[test]
     fn only_json_media_types_are_accepted() {

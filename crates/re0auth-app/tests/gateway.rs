@@ -374,6 +374,36 @@ async fn upstream_403_keeps_the_binding_active() {
 }
 
 #[tokio::test]
+async fn upstream_detail_is_hidden_by_default_and_opt_in() {
+    let mut app = harness().await;
+    app.connector.set_response(
+        "scores",
+        Err(UpstreamError::RejectedWithDetail("bad song".into())),
+    );
+    let granted = scopes();
+    let error = app
+        .service
+        .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
+        .await
+        .expect_err("400");
+    assert!(matches!(
+        error,
+        GatewayError::Upstream(UpstreamError::Rejected)
+    ));
+
+    app.service = app.service.with_upstream_detail(true);
+    let disclosed = app
+        .service
+        .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
+        .await
+        .expect_err("400 with detail");
+    assert!(matches!(
+        disclosed,
+        GatewayError::Upstream(UpstreamError::RejectedWithDetail(detail)) if detail == "bad song"
+    ));
+}
+
+#[tokio::test]
 async fn upstream_400_is_a_business_error_and_keeps_the_breaker_closed() {
     let app = harness().await;
     app.connector
@@ -405,7 +435,7 @@ async fn upstream_400_is_a_business_error_and_keeps_the_breaker_closed() {
 }
 
 #[tokio::test]
-async fn rate_limit_is_internal_and_opens_the_breaker() {
+async fn rate_limit_is_business_and_does_not_open_the_breaker() {
     let app = harness().await;
     app.connector.set_response(
         "scores",
@@ -420,36 +450,18 @@ async fn rate_limit_is_internal_and_opens_the_breaker() {
             .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
             .await
             .expect_err("429");
-        assert_eq!(error.fault_class(), FaultClass::Internal);
+        assert_eq!(error.fault_class(), FaultClass::Business);
+        assert_eq!(error.code(), "upstream_rate_limited");
     }
-    assert_eq!(app.service.retry_after(app.connector_id, 1_000), Some(60));
+    assert_eq!(app.service.retry_after(app.connector_id, 1_000), None);
     assert_eq!(
         app.service
             .binding_retry_after(app.connector_id, app.binding.id, 1_000),
-        Some(60),
-        "429 counts at both connector and binding level"
+        None,
+        "429 must not open the binding breaker either"
     );
-
-    let error = app
-        .service
-        .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
-        .await
-        .expect_err("circuit open");
-    assert!(matches!(error, GatewayError::CircuitOpen { .. }));
-    assert_eq!(
-        app.connector.calls().len(),
-        2,
-        "open circuit stops upstream calls"
-    );
-
-    let stored = app
-        .store
-        .bindings()
-        .find(&app.user.id, "phigros")
-        .await
-        .expect("find")
-        .expect("binding");
-    assert_eq!(stored.status, BindingStatus::Active);
+    // A Retry-After above the 5s retry ceiling is a direct failure, not a retry.
+    assert_eq!(app.connector.calls().len(), 2);
 }
 
 #[tokio::test]
@@ -495,6 +507,27 @@ async fn half_open_admits_one_probe_then_closes_on_success() {
 }
 
 #[tokio::test]
+async fn busy_503_is_business_and_retries_briefly() {
+    let app = harness().await;
+    app.connector.set_response(
+        "scores",
+        Err(UpstreamError::Busy {
+            retry_after_secs: Some(0),
+        }),
+    );
+    let granted = scopes();
+    let error = app
+        .service
+        .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
+        .await
+        .expect_err("503");
+    assert_eq!(error.fault_class(), FaultClass::Business);
+    assert_eq!(error.code(), "upstream_busy");
+    assert_eq!(app.connector.calls().len(), 3);
+    assert_eq!(app.service.retry_after(app.connector_id, 1_000), None);
+}
+
+#[tokio::test]
 async fn upstream_5xx_is_internal() {
     let app = harness().await;
     app.connector
@@ -507,66 +540,6 @@ async fn upstream_5xx_is_internal() {
         .expect_err("5xx");
     assert_eq!(error.fault_class(), FaultClass::Internal);
     assert_eq!(error.code(), "upstream_unavailable");
-}
-
-#[tokio::test]
-async fn a_plain_failure_during_a_probe_does_not_strand_the_binding_breaker() {
-    // `admit` has a side effect: it moves Open -> HalfOpen and claims the single
-    // probe slot. Two keys are admitted per request (connector, then binding).
-    // But `apply_failure` settles the binding only for 429; a plain 5xx settles
-    // the connector alone. The binding therefore stays HalfOpen with its probe
-    // slot taken forever, and every later request for that binding is rejected
-    // until the process restarts.
-    let app = harness().await;
-    let granted = scopes();
-
-    // 429 opens both keys (it counts at both levels) until 1000 + 60.
-    app.connector.set_response(
-        "scores",
-        Err(UpstreamError::RateLimited {
-            retry_after_secs: Some(10),
-        }),
-    );
-    for _ in 0..2 {
-        let _ = app
-            .service
-            .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
-            .await;
-    }
-
-    // Past the cooldown both keys become half-open. The probe reaches the
-    // upstream and fails with a plain 5xx, which settles only the connector.
-    app.set_now(1_061);
-    app.connector
-        .set_response("scores", Err(UpstreamError::Unavailable));
-    let _ = app
-        .service
-        .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
-        .await;
-
-    // The upstream recovers and enough time passes for the connector to probe
-    // again. The binding's breaker was never settled, so it is still holding a
-    // probe that will never finish.
-    app.set_now(2_000);
-    app.connector.set_response(
-        "scores",
-        Ok(UpstreamPayload {
-            content_type: "application/json".to_string(),
-            body: br#"{"score":1}"#.to_vec(),
-        }),
-    );
-    let before = app.connector.calls().len();
-    for _ in 0..5 {
-        let _ = app
-            .service
-            .fetch(request(app.user.id, app.connector_id, &granted, "scores"))
-            .await;
-    }
-    assert!(
-        app.connector.calls().len() > before,
-        "the binding breaker never released its probe slot: every request is \
-         rejected with 503 even though the upstream is healthy"
-    );
 }
 
 #[tokio::test]
@@ -868,6 +841,7 @@ async fn primed_cache(
         app.clock.clone() as Arc<dyn Clock>,
     );
     let mut body = app.clock.now().to_be_bytes().to_vec();
+    body.extend_from_slice(&0_u32.to_be_bytes());
     body.extend_from_slice(&serde_json::to_vec(&data).expect("data"));
     cache
         .put(
@@ -1756,6 +1730,7 @@ async fn wait_for_release(release: &mut tokio::sync::watch::Receiver<bool>) {
 fn gated_png_stream(release: &tokio::sync::watch::Sender<bool>) -> AssetStream {
     let mut released = release.subscribe();
     AssetStream {
+        disposition: None,
         content_type: "image/png".to_string(),
         body: Box::pin(
             futures_util::stream::once(async move { Ok(bytes::Bytes::from_static(png())) }).chain(
@@ -1847,6 +1822,7 @@ async fn orphan_without_detached_permit_aborts_and_permits_a_fresh_retry() {
 
     broker.set_asset_handler("jacket", || {
         Ok(AssetStream {
+            disposition: None,
             content_type: "image/png".to_string(),
             body: Box::pin(futures_util::stream::once(async {
                 Ok(bytes::Bytes::from_static(png()))
@@ -1919,6 +1895,7 @@ async fn asset_deadline_stops_slow_drip_with_attached_subscriber() {
     let (app, broker) = controlled_asset_harness(false, 5, 1, 2, 1, 0).await;
     broker.set_asset_handler("jacket", || {
         Ok(AssetStream {
+            disposition: None,
             content_type: "image/png".to_string(),
             body: Box::pin(
                 futures_util::stream::once(async { Ok(bytes::Bytes::from_static(png())) }).chain(
@@ -1963,6 +1940,7 @@ async fn panic_mid_asset_stream_removes_flight_for_fresh_retry() {
     let (app, broker) = controlled_asset_harness(false, 5, 1, 2, 45, 0).await;
     broker.set_asset_handler("jacket", || {
         Ok(AssetStream {
+            disposition: None,
             content_type: "image/png".to_string(),
             body: Box::pin(
                 futures_util::stream::once(async { Ok(bytes::Bytes::from_static(png())) }).chain(
@@ -1994,6 +1972,7 @@ async fn panic_mid_asset_stream_removes_flight_for_fresh_retry() {
 
     broker.set_asset_handler("jacket", || {
         Ok(AssetStream {
+            disposition: None,
             content_type: "image/png".to_string(),
             body: Box::pin(futures_util::stream::once(async {
                 Ok(bytes::Bytes::from_static(png()))
@@ -2145,6 +2124,7 @@ fn counted_detached_stream(
         activity: None,
     };
     AssetStream {
+        disposition: None,
         content_type: "image/png".to_string(),
         body: Box::pin(futures_util::stream::unfold(
             state,
@@ -2320,20 +2300,21 @@ async fn private_asset_cache_is_isolated_by_binding() {
 
     assert_eq!(app.harness.connector.calls().len(), 2);
     assert_eq!(app.cache.len(), 2);
-    let first_key = re0auth_api::cache::key_asset(
+    let typed = |key: String| format!("{key}:ct:9:image/png");
+    let first_key = typed(re0auth_api::cache::key_asset(
         &app.harness.binding.id,
         &app.harness.binding.upstream_user_id,
         &app.harness.endpoint.name,
         "jacket",
         &BTreeMap::new(),
-    );
-    let second_key = re0auth_api::cache::key_asset(
+    ));
+    let second_key = typed(re0auth_api::cache::key_asset(
         &other_binding,
         "other-player",
         &app.harness.endpoint.name,
         "jacket",
         &BTreeMap::new(),
-    );
+    ));
     assert!(app.cache.get(&first_key).await.is_some());
     assert!(app.cache.get(&second_key).await.is_some());
 }
@@ -2420,8 +2401,10 @@ async fn shared_asset_users_share_one_upstream_call_and_cache_entry() {
 
     assert_eq!(app.harness.connector.calls().len(), 1);
     assert_eq!(app.cache.len(), 1);
-    let key =
-        re0auth_api::cache::key_shared(&app.harness.endpoint.name, "jacket", &BTreeMap::new());
+    let key = format!(
+        "{}:ct:9:image/png",
+        re0auth_api::cache::key_shared(&app.harness.endpoint.name, "jacket", &BTreeMap::new())
+    );
     assert!(app.cache.get(&key).await.is_some());
     assert!(!key.contains(&app.harness.binding.id.0.to_string()));
 }

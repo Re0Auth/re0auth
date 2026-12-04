@@ -44,6 +44,18 @@ pub struct ConnectorConfig {
     /// never from the request.
     #[serde(default)]
     pub token: Option<ConnectorTokenConfig>,
+    /// Optional in-flight request cap override for this connector.
+    #[serde(default)]
+    pub max_inflight_requests: Option<usize>,
+    /// Optional per-attempt timeout override for this connector.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// Optional total retry budget override for this connector.
+    #[serde(default)]
+    pub total_timeout_secs: Option<u64>,
+    /// Optional retry count override for this connector.
+    #[serde(default)]
+    pub max_retries: Option<u32>,
 }
 
 impl ConnectorConfig {
@@ -217,6 +229,7 @@ pub struct ConnectorTokenConfig {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceConfig {
     /// Name used in `/api/v1/upstreams/{id}/{name}`.
     pub name: String,
@@ -244,6 +257,9 @@ pub struct ResourceConfig {
     /// Declared downstream query parameters, validated and mapped upstream.
     #[serde(default)]
     pub params: Vec<ParamConfig>,
+    /// G13 pagination declaration. Absent keeps local-offset defaults.
+    #[serde(default)]
+    pub pagination: Option<PaginationConfig>,
     /// Headers for this resource only; a name already declared on the connector
     /// is replaced, not duplicated.
     ///
@@ -259,6 +275,61 @@ pub struct ResourceConfig {
     pub max_bytes: Option<u64>,
     #[serde(default)]
     pub shared: bool,
+    /// Optional in-flight request cap override for this resource.
+    #[serde(default)]
+    pub max_inflight_requests: Option<usize>,
+    /// Optional per-attempt timeout override for this resource.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// Optional total retry budget override for this resource.
+    #[serde(default)]
+    pub total_timeout_secs: Option<u64>,
+    /// Optional retry count override for this resource.
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    /// `inline` or `attachment` for binary resources.
+    #[serde(default)]
+    pub disposition: Option<String>,
+    /// Safe filename template for attachment responses.
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+/// `[connectors.resources.pagination]`: how a list resource is paged.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaginationConfig {
+    /// `upstream_cursor` or `local_offset`.
+    pub mode: String,
+    #[serde(default = "default_cursor_param")]
+    pub cursor_param: String,
+    #[serde(default = "default_limit_param")]
+    pub limit_param: String,
+    /// Required for `upstream_cursor`.
+    #[serde(default)]
+    pub next_cursor_path: Option<String>,
+    #[serde(default)]
+    pub total_path: Option<String>,
+    #[serde(default = "default_max_limit")]
+    pub max_limit: u32,
+    #[serde(default = "default_max_local_items")]
+    pub max_local_items: usize,
+}
+
+fn default_cursor_param() -> String {
+    "cursor".to_string()
+}
+
+fn default_limit_param() -> String {
+    "limit".to_string()
+}
+
+fn default_max_limit() -> u32 {
+    100
+}
+
+fn default_max_local_items() -> usize {
+    2000
 }
 
 /// One `[[connectors.resources.params]]` entry.
@@ -287,6 +358,7 @@ pub struct ParamConfig {
 
 /// `[connectors.resources.view]`: how the normalized endpoint shapes one resource.
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ViewConfig {
     /// Data root for non-list resources; defaults to `$`.
     #[serde(default)]
@@ -328,9 +400,30 @@ impl ViewConfig {
                         if name.trim().is_empty() {
                             anyhow::bail!("resource {resource}: view field name is empty");
                         }
+                        let (raw_path, kind, optional, nullable) = match raw.split_once('|') {
+                            Some((raw_path, raw_kind)) => {
+                                let (kind, optional, nullable) =
+                                    re0auth_api::view::FieldType::parse_spec(raw_kind)
+                                        .ok_or_else(|| {
+                                            anyhow::anyhow!(
+                                                "resource {resource}: unknown field type {raw_kind:?}"
+                                            )
+                                        })?;
+                                (raw_path, kind, optional, nullable)
+                            }
+                            None => (
+                                raw.as_str(),
+                                re0auth_api::view::FieldType::Any,
+                                false,
+                                false,
+                            ),
+                        };
                         Ok(FieldMapping {
                             name: name.clone(),
-                            path: path(raw)?,
+                            path: path(raw_path)?,
+                            kind,
+                            optional,
+                            nullable,
                         })
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
@@ -437,6 +530,7 @@ impl ResourceConfig {
             Some(view) => spec.with_view(view.to_spec(&self.name)?),
             None => spec,
         };
+        let spec = spec.with_timeout(self.timeout_secs, self.total_timeout_secs, self.max_retries);
         let spec = match &self.scope {
             Some(scope) => spec
                 .with_scope(scope.clone())
@@ -449,15 +543,37 @@ impl ResourceConfig {
         match response {
             re0auth_api::connector::ResponseKind::Binary => {
                 if self.content_types.is_empty()
-                    || self.content_types.iter().any(|value| {
-                        !matches!(
-                            value.as_str(),
-                            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif"
-                        )
-                    })
+                    || self
+                        .content_types
+                        .iter()
+                        .any(|value| !is_safe_binary_type(value))
                 {
                     anyhow::bail!(
-                        "resource {}: binary response requires concrete configured image types",
+                        "resource {}: binary response requires configured safe media types",
+                        self.name
+                    );
+                }
+                let default_attachment = self
+                    .content_types
+                    .iter()
+                    .any(|value| !value.starts_with("image/"));
+                let disposition = self
+                    .disposition
+                    .as_deref()
+                    .unwrap_or(if default_attachment {
+                        "attachment"
+                    } else {
+                        "inline"
+                    });
+                if !matches!(disposition, "inline" | "attachment") {
+                    anyhow::bail!(
+                        "resource {}: disposition must be inline or attachment",
+                        self.name
+                    );
+                }
+                if self.filename.is_some() && disposition != "attachment" {
+                    anyhow::bail!(
+                        "resource {}: filename requires disposition = attachment",
                         self.name
                     );
                 }
@@ -478,12 +594,111 @@ impl ResourceConfig {
             }
         }
         let mut spec = spec.with_response(response, self.content_types.clone(), self.max_bytes);
+        spec.disposition = self.disposition.clone().or_else(|| {
+            (self
+                .content_types
+                .iter()
+                .any(|value| !value.starts_with("image/")))
+            .then(|| "attachment".to_string())
+        });
+        spec.filename = self.filename.clone();
         spec.shared = self.shared;
         validate_shared_resource(self, &spec)?;
         let spec = spec
             .with_params(params)
             .map_err(|error| anyhow::anyhow!("resource {}: {error}", self.name))?;
+        let mut spec = spec;
+        spec.pagination = self.pagination_spec(
+            self.view
+                .as_ref()
+                .and_then(|view| view.items_path.as_ref())
+                .is_some(),
+        )?;
         Ok(spec)
+    }
+
+    fn pagination_spec(
+        &self,
+        list_view: bool,
+    ) -> anyhow::Result<Option<re0auth_api::connector::PaginationSpec>> {
+        use re0auth_api::connector::{PaginationMode, PaginationSpec};
+        use re0auth_api::view::JsonPath;
+
+        let Some(pagination) = &self.pagination else {
+            return Ok(None);
+        };
+        if !list_view {
+            anyhow::bail!(
+                "resource {}: pagination requires a view.items_path",
+                self.name
+            );
+        }
+        let mode = match pagination.mode.as_str() {
+            "upstream_cursor" => PaginationMode::UpstreamCursor,
+            "local_offset" => PaginationMode::LocalOffset,
+            other => anyhow::bail!(
+                "resource {}: unknown pagination mode {other:?} (use upstream_cursor or local_offset)",
+                self.name
+            ),
+        };
+        for name in [&pagination.cursor_param, &pagination.limit_param] {
+            if !valid_param_name(name) {
+                anyhow::bail!(
+                    "resource {}: invalid pagination parameter name {name:?}",
+                    self.name
+                );
+            }
+            if self.params.iter().any(|param| param.name == *name) {
+                anyhow::bail!(
+                    "resource {}: pagination parameter {name:?} collides with params",
+                    self.name
+                );
+            }
+        }
+        if pagination.cursor_param == pagination.limit_param {
+            anyhow::bail!(
+                "resource {}: cursor_param and limit_param must differ",
+                self.name
+            );
+        }
+        if !(1..=100).contains(&pagination.max_limit) {
+            anyhow::bail!(
+                "resource {}: max_limit must be between 1 and 100",
+                self.name
+            );
+        }
+        if pagination.max_local_items == 0 {
+            anyhow::bail!("resource {}: max_local_items must be > 0", self.name);
+        }
+        let parse = |raw: &str, what: &str| {
+            JsonPath::parse(raw).map_err(|error| {
+                anyhow::anyhow!("resource {}: invalid {what} {raw:?}: {error}", self.name)
+            })
+        };
+        let next_cursor_path = match (&mode, &pagination.next_cursor_path) {
+            (PaginationMode::UpstreamCursor, None) => {
+                anyhow::bail!(
+                    "resource {}: upstream_cursor requires next_cursor_path",
+                    self.name
+                )
+            }
+            (_, Some(raw)) => Some(parse(raw, "next_cursor_path")?),
+            _ => None,
+        };
+        let total_path = pagination
+            .total_path
+            .as_deref()
+            .map(|raw| parse(raw, "total_path"))
+            .transpose()?;
+        Ok(Some(PaginationSpec {
+            mode,
+            cursor_param: pagination.cursor_param.clone(),
+            limit_param: pagination.limit_param.clone(),
+            next_cursor_path,
+            total_path,
+            max_limit: pagination.max_limit,
+            max_local_items: pagination.max_local_items,
+        }))
     }
 
     fn params_to_spec(
@@ -728,6 +943,23 @@ impl ResourceConfig {
         }
         Ok(specs)
     }
+}
+
+fn is_safe_binary_type(value: &str) -> bool {
+    matches!(
+        value,
+        "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
+            | "audio/mpeg"
+            | "audio/ogg"
+            | "audio/flac"
+            | "audio/wav"
+            | "application/pdf"
+            | "application/zip"
+    )
 }
 
 fn valid_param_name(value: &str) -> bool {

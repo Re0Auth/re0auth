@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::connector::HeaderConfig;
+use crate::config::connector::{HeaderConfig, PaginationConfig};
 
 #[test]
 fn connector_headers_resolve_placeholders_and_secret_files() {
@@ -132,6 +132,10 @@ fn a_shared_resource_cannot_send_a_binding_derived_header() {
             name: "queue_status".to_string(),
             path: "/api/v1/queue/status".to_string(),
             shared: true,
+            max_inflight_requests: None,
+            timeout_secs: None,
+            total_timeout_secs: None,
+            max_retries: None,
             ..resource_with_view(None)
         }],
         headers: vec![HeaderConfig {
@@ -141,6 +145,10 @@ fn a_shared_resource_cannot_send_a_binding_derived_header() {
         }],
         oauth: None,
         token: None,
+        max_inflight_requests: None,
+        timeout_secs: None,
+        total_timeout_secs: None,
+        max_retries: None,
     });
 
     let error = validate(&cfg).expect_err("a shared resource has no binding");
@@ -195,4 +203,120 @@ subject_field = "id"
     let error = crate::config::connector::validate_connector_token(&connector, token)
         .expect_err("empty userinfo is refused");
     assert!(error.to_string().contains("userinfo_endpoint"), "{error}");
+}
+
+#[test]
+fn view_fields_carry_type_and_nullability_annotations() {
+    let resource = resource_with_view(Some(ViewConfig {
+        data_path: Some("$.data".to_string()),
+        items_path: None,
+        fields: Some(std::collections::BTreeMap::from([
+            ("score".to_string(), "$.score|integer?".to_string()),
+            ("name".to_string(), "$.name|string|null".to_string()),
+        ])),
+    }));
+    let spec = resource.to_spec().expect("typed view");
+    let view = spec.view.expect("view is attached");
+    let score = view
+        .fields
+        .iter()
+        .find(|field| field.name == "score")
+        .expect("score field");
+    assert_eq!(score.kind, re0auth_api::view::FieldType::Integer);
+    assert!(score.optional);
+    assert!(!score.nullable);
+    let name = view
+        .fields
+        .iter()
+        .find(|field| field.name == "name")
+        .expect("name field");
+    assert!(name.nullable);
+}
+
+#[test]
+fn an_unknown_view_field_type_is_rejected_at_load() {
+    let resource = resource_with_view(Some(ViewConfig {
+        data_path: Some("$.data".to_string()),
+        items_path: None,
+        fields: Some(std::collections::BTreeMap::from([(
+            "score".to_string(),
+            "$.score|float".to_string(),
+        )])),
+    }));
+    let error = resource.to_spec().expect_err("unknown type");
+    assert!(error.to_string().contains("unknown field type"), "{error}");
+}
+
+#[test]
+fn pagination_config_is_validated_and_conflicts_are_rejected() {
+    let make = || {
+        let mut resource = resource_with_view(Some(ViewConfig {
+            data_path: None,
+            items_path: Some("$.data.items".to_string()),
+            fields: Some(std::collections::BTreeMap::from([(
+                "id".to_string(),
+                "$.id|string".to_string(),
+            )])),
+        }));
+        resource.pagination = Some(PaginationConfig {
+            mode: "upstream_cursor".to_string(),
+            cursor_param: "page_cursor".to_string(),
+            limit_param: "page_size".to_string(),
+            next_cursor_path: Some("$.next".to_string()),
+            total_path: Some("$.total".to_string()),
+            max_limit: 50,
+            max_local_items: 100,
+        });
+        resource
+    };
+    let spec = make().to_spec().expect("pagination spec");
+    let pagination = spec.pagination.expect("pagination");
+    assert_eq!(pagination.cursor_param, "page_cursor");
+    assert_eq!(pagination.max_limit, 50);
+
+    let mut conflict = make();
+    conflict.params.push(ParamConfig {
+        name: "page_cursor".to_string(),
+        location: Some("query".to_string()),
+        upstream: Some("page_cursor".to_string()),
+        kind: Some("string".to_string()),
+        required: false,
+        min_len: None,
+        max_len: None,
+        min: None,
+        max: None,
+        values: Vec::new(),
+        array: false,
+        max_items: None,
+    });
+    let error = conflict.to_spec().expect_err("conflict");
+    assert!(error.to_string().contains("collides"), "{error}");
+
+    let mut missing = make();
+    missing.pagination = Some(PaginationConfig {
+        mode: "upstream_cursor".to_string(),
+        cursor_param: "cursor".to_string(),
+        limit_param: "limit".to_string(),
+        next_cursor_path: None,
+        total_path: None,
+        max_limit: 100,
+        max_local_items: 2000,
+    });
+    assert!(missing.to_spec().is_err());
+}
+
+#[test]
+fn binary_config_accepts_audio_pdf_zip_and_rejects_active_types() {
+    let mut resource = resource_with_view(None);
+    resource.response = Some("binary".to_string());
+    resource.content_types = vec!["application/pdf".to_string()];
+    resource.disposition = Some("attachment".to_string());
+    resource.filename = Some("{song}.pdf".to_string());
+    let spec = resource.to_spec().expect("pdf asset");
+    assert_eq!(spec.disposition.as_deref(), Some("attachment"));
+
+    resource.content_types = vec!["image/svg+xml".to_string()];
+    assert!(resource.to_spec().is_err());
+    resource.content_types = vec!["text/html".to_string()];
+    assert!(resource.to_spec().is_err());
 }

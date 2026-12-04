@@ -3917,6 +3917,10 @@
             "type": "string",
             "description": "The public response representation: `json` or `binary`."
           },
+          "schema_json": {
+            "type": "object",
+            "description": "Concrete schema for `data`, derived from the view or loaded from disk."
+          },
           "schema_url": {
             "type": [
               "string",
@@ -8225,6 +8229,9 @@
           },
           "type": {
             "type": "string"
+          },
+          "upstream_detail": {
+            "type": "object"
           }
         }
       },

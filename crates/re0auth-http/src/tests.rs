@@ -702,6 +702,18 @@ fn gateway_errors_map_to_client_facing_statuses() {
             "upstream_rate_limited",
         ),
         (
+            GatewayError::Upstream(UpstreamError::Busy {
+                retry_after_secs: Some(2),
+            }),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "upstream_busy",
+        ),
+        (
+            GatewayError::Upstream(UpstreamError::Timeout),
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream_timeout",
+        ),
+        (
             GatewayError::Upstream(UpstreamError::Truncated),
             StatusCode::BAD_GATEWAY,
             "upstream_response_too_large",
@@ -804,6 +816,21 @@ fn non_oauth_lanes_answer_rfc_9457_problem_details() {
     assert_eq!(error.body.0["code"], "insufficient_scope");
     assert!(error.body.0["detail"].is_string());
 
+    let rejected = gateway_error(GatewayError::Upstream(
+        re0auth_api::connector::UpstreamError::RejectedWithDetail(
+            r#"{"error":"bad song","detail":{"loc":["query","song_id"]}}"#.to_string(),
+        ),
+    ));
+    assert_eq!(rejected.body.0["upstream_detail"]["error"], "bad song");
+    assert_eq!(
+        rejected.body.0["upstream_detail"]["detail"]["loc"][1],
+        "song_id"
+    );
+    let plain = gateway_error(GatewayError::Upstream(
+        re0auth_api::connector::UpstreamError::Rejected,
+    ));
+    assert!(plain.body.0.get("upstream_detail").is_none());
+
     // The session lane is the same shape, so a client learns one body for both.
     let session = auth_error(AuthError::Csrf);
     assert_eq!(session.body.0["code"], "invalid_csrf");
@@ -865,6 +892,12 @@ fn busy_and_rate_limited_errors_carry_retry_after() {
                 retry_after_secs: Some(5),
             }),
             "5",
+        ),
+        (
+            GatewayError::Upstream(UpstreamError::Busy {
+                retry_after_secs: Some(2),
+            }),
+            "2",
         ),
         (
             // INV-RES-01: our own capacity. Without a hint the client retries

@@ -327,7 +327,9 @@ fn map_refresh_error(error: UpstreamError) -> CredentialError {
         // `invalid_grant` and `invalid_client` are both 400/401 at the token
         // endpoint. A user reauthorization is the only recovery for the former;
         // the latter is operational, but treating it as transient would loop.
-        UpstreamError::CredentialExpired | UpstreamError::Rejected => CredentialError::NeedsReauth,
+        UpstreamError::CredentialExpired
+        | UpstreamError::Rejected
+        | UpstreamError::RejectedWithDetail(_) => CredentialError::NeedsReauth,
         UpstreamError::RateLimited { .. }
         | UpstreamError::Unavailable
         | UpstreamError::Truncated

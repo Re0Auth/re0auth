@@ -41,27 +41,27 @@ impl GatewayService {
         if self.asset_spawner.is_none() {
             return Err(GatewayError::Internal);
         }
-        let acceptable = accept.is_some_and(|accept| {
-            accept.split(',').any(|entry| {
-                let media = entry.split(';').next().unwrap_or_default().trim();
-                media == "*/*" || spec.content_types.iter().any(|allowed| allowed == media)
-            })
-        });
-        if !acceptable {
-            return Err(GatewayError::NotAcceptable);
-        }
+        let negotiated =
+            negotiate_accept(accept, &spec.content_types).ok_or(GatewayError::NotAcceptable)?;
+        let disposition = content_disposition(&spec, request.resource, &params, &negotiated);
+        let mut cache_key = cache_key;
+        let _ = std::fmt::Write::write_fmt(
+            &mut cache_key,
+            format_args!(":ct:{}:{}", negotiated.len(), negotiated),
+        );
         if let Some(cached) = self.asset_cache.get(&cache_key).await {
             self.observer.cache_hit(&endpoint.name, request.resource);
             self.record_access(&request, &endpoint, AccessSource::Cache, 0);
             return Ok(AssetResponse::Buffered(AssetPayload {
                 content_type: cached.content_type().to_string(),
+                disposition,
                 body: cached.body_bytes(),
             }));
         }
         self.observer.cache_miss(&endpoint.name, request.resource);
 
         if let Some(flight) = self.existing_flight(&cache_key)? {
-            return asset_stream(flight)
+            return asset_stream(flight, disposition)
                 .await
                 .map(AssetResponse::Streaming)
                 .map_err(GatewayError::Upstream);
@@ -115,7 +115,7 @@ impl GatewayService {
         };
         if !created {
             drop(permit);
-            return asset_stream(flight)
+            return asset_stream(flight, disposition)
                 .await
                 .map(AssetResponse::Streaming)
                 .map_err(GatewayError::Upstream);
@@ -126,6 +126,7 @@ impl GatewayService {
             spec,
             sub_token,
             resource,
+            negotiated,
             cache_key,
             Arc::clone(&flight),
             binding,
@@ -134,7 +135,7 @@ impl GatewayService {
             connector_probe,
             binding_probe,
         );
-        asset_stream(flight)
+        asset_stream(flight, disposition)
             .await
             .map(AssetResponse::Streaming)
             .map_err(GatewayError::Upstream)
@@ -147,6 +148,7 @@ impl GatewayService {
         spec: ResourceSpec,
         sub_token: re0auth_api::SecretString,
         resource: ResourceRequest,
+        accept: String,
         cache_key: String,
         flight: Arc<AssetFlight>,
         binding: Option<Binding>,
@@ -178,6 +180,7 @@ impl GatewayService {
                         &spec,
                         &sub_token,
                         &resource,
+                        &accept,
                         Arc::clone(&flight),
                         &mut guard,
                     )
@@ -269,18 +272,19 @@ impl GatewayService {
         }));
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_asset_loader(
         &self,
         endpoint: &ConnectorEndpoint,
         spec: &ResourceSpec,
         sub_token: &re0auth_api::SecretString,
         resource: &ResourceRequest,
+        accept: &str,
         flight: Arc<AssetFlight>,
         guard: &mut FlightGuard,
     ) -> Result<(String, bytes::Bytes), UpstreamError> {
         use futures_util::StreamExt;
 
-        let accept = spec.content_types.join(",");
         let max_body = spec
             .max_bytes
             .and_then(|value| usize::try_from(value).ok())
@@ -288,9 +292,9 @@ impl GatewayService {
             .min(self.max_response_bytes);
         let mut upstream = self
             .broker
-            .fetch_asset_stream(endpoint, sub_token, resource, &accept, max_body)
+            .fetch_asset_stream(endpoint, sub_token, resource, accept, max_body)
             .await?;
-        if !spec.content_types.contains(&upstream.content_type) {
+        if upstream.content_type != accept {
             return Err(UpstreamError::ContractChanged);
         }
         let content_type = upstream.content_type;
@@ -373,5 +377,135 @@ impl GatewayService {
             return Err(GatewayError::Upstream(error));
         }
         Ok(None)
+    }
+}
+
+fn negotiate_accept(accept: Option<&str>, allowed: &[String]) -> Option<String> {
+    let accept = accept?;
+    let mut best: Option<(&str, f32)> = None;
+    for entry in accept.split(',') {
+        let mut parts = entry.split(';');
+        let Some(media) = parts.next().map(|media| media.trim().to_ascii_lowercase()) else {
+            continue;
+        };
+        let mut q = 1.0_f32;
+        for parameter in parts {
+            if let Some(raw) = parameter.trim().strip_prefix("q=")
+                && let Ok(parsed) = raw.parse::<f32>()
+            {
+                q = parsed.clamp(0.0, 1.0);
+            }
+        }
+        if q <= 0.0 {
+            continue;
+        }
+        for candidate in allowed {
+            let candidate_lower = candidate.to_ascii_lowercase();
+            let media_matches = media == "*/*"
+                || media == candidate_lower
+                || media
+                    .strip_suffix("/*")
+                    .is_some_and(|prefix| candidate_lower.starts_with(&format!("{prefix}/")));
+            if media_matches && best.is_none_or(|(_, best_q)| q > best_q) {
+                best = Some((candidate, q));
+            }
+        }
+    }
+    best.map(|(candidate, _)| candidate.to_string())
+}
+
+fn content_disposition(
+    spec: &ResourceSpec,
+    resource: &str,
+    params: &std::collections::BTreeMap<String, re0auth_api::connector::ValidatedParamValue>,
+    content_type: &str,
+) -> Option<String> {
+    if spec.disposition.as_deref() != Some("attachment") {
+        return None;
+    }
+    let extension = match content_type {
+        "image/png" => ".png",
+        "image/jpeg" => ".jpg",
+        "image/webp" => ".webp",
+        "image/gif" => ".gif",
+        "image/avif" => ".avif",
+        "audio/mpeg" => ".mp3",
+        "audio/ogg" => ".ogg",
+        "audio/flac" => ".flac",
+        "audio/wav" => ".wav",
+        "application/pdf" => ".pdf",
+        "application/zip" => ".zip",
+        _ => "",
+    };
+    let template = spec
+        .filename
+        .clone()
+        .unwrap_or_else(|| format!("{resource}{extension}"));
+    let mut filename = template;
+    for (name, value) in params {
+        filename = filename.replace(&format!("{{{name}}}"), &value.as_query_string());
+    }
+    filename = filename
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(128)
+        .collect();
+    if filename.trim_matches('.').is_empty() {
+        filename = "download".to_string();
+    }
+    Some(format!("attachment; filename=\"{filename}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use re0auth_api::connector::{ResourceSpec, ValidatedParamValue};
+
+    fn spec() -> ResourceSpec {
+        let mut spec = ResourceSpec::new("file", "/file").expect("spec");
+        spec.content_types = vec![
+            "image/png".to_string(),
+            "image/webp".to_string(),
+            "application/pdf".to_string(),
+        ];
+        spec.disposition = Some("attachment".to_string());
+        spec.filename = Some("{song}.pdf".to_string());
+        spec
+    }
+
+    #[test]
+    fn accept_negotiation_honours_q_values_and_wildcards() {
+        let allowed = spec().content_types;
+        assert_eq!(
+            negotiate_accept(Some("image/*, application/pdf;q=0.9"), &allowed),
+            Some("image/png".to_string())
+        );
+        assert_eq!(
+            negotiate_accept(Some("image/png;q=0.2, image/webp"), &allowed),
+            Some("image/webp".to_string())
+        );
+        assert_eq!(negotiate_accept(Some("text/html"), &allowed), None);
+        assert_eq!(negotiate_accept(Some("image/png;q=0"), &allowed), None);
+    }
+
+    #[test]
+    fn attachment_filename_is_sanitized_and_resolved_from_params() {
+        let spec = spec();
+        let params = std::collections::BTreeMap::from([(
+            "song".to_string(),
+            ValidatedParamValue::String("../bad name".to_string()),
+        )]);
+        let header = content_disposition(&spec, "file", &params, "application/pdf")
+            .expect("attachment header");
+        assert!(header.starts_with("attachment; filename="));
+        assert!(!header.contains('/'));
+        assert!(!header.contains('"') || header.matches('"').count() == 2);
+        assert!(header.contains("bad_name"));
     }
 }

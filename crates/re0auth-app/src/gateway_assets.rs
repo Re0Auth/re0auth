@@ -247,11 +247,15 @@ impl Drop for SubscriberStream {
 
 /// Joins at chunk zero and exposes a body as soon as validation publishes its
 /// content type. There is deliberately no wait-for-completion path.
-pub(crate) async fn asset_stream(flight: Arc<AssetFlight>) -> Result<AssetStream, UpstreamError> {
+pub(crate) async fn asset_stream(
+    flight: Arc<AssetFlight>,
+    disposition: Option<String>,
+) -> Result<AssetStream, UpstreamError> {
     let mut subscriber = flight.join();
     let content_type = subscriber.wait_content_type().await?;
     Ok(AssetStream {
         content_type,
+        disposition,
         body: Box::pin(subscriber),
     })
 }
@@ -302,7 +306,57 @@ pub(crate) fn validate_magic_prefix(content_type: &str, prefix: &[u8], eof: bool
             }
         }
         "image/avif" => avif_signature(prefix, eof),
+        "audio/mpeg" => mp3_signature(prefix, eof),
+        "audio/ogg" => fixed_signature(prefix, eof, b"OggS"),
+        "audio/flac" => fixed_signature(prefix, eof, b"fLaC"),
+        "audio/wav" => {
+            if prefix.len() < 12 {
+                return if eof {
+                    MagicStatus::Invalid
+                } else {
+                    MagicStatus::Incomplete
+                };
+            }
+            if &prefix[..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
+                MagicStatus::Valid
+            } else {
+                MagicStatus::Invalid
+            }
+        }
+        "application/pdf" => fixed_signature(prefix, eof, b"%PDF-"),
+        "application/zip" => {
+            if prefix.len() < 4 {
+                return if eof {
+                    MagicStatus::Invalid
+                } else {
+                    MagicStatus::Incomplete
+                };
+            }
+            if matches!(&prefix[..4], b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08") {
+                MagicStatus::Valid
+            } else {
+                MagicStatus::Invalid
+            }
+        }
         _ => MagicStatus::Invalid,
+    }
+}
+
+fn mp3_signature(prefix: &[u8], eof: bool) -> MagicStatus {
+    if prefix.len() >= 3 && &prefix[..3] == b"ID3" {
+        return MagicStatus::Valid;
+    }
+    if prefix.len() < 2 {
+        return if eof {
+            MagicStatus::Invalid
+        } else {
+            MagicStatus::Incomplete
+        };
+    }
+    if prefix[0] == 0xFF && prefix[1] & 0xE0 == 0xE0 {
+        MagicStatus::Valid
+    } else {
+        MagicStatus::Invalid
     }
 }
 
@@ -394,7 +448,7 @@ mod tests {
         let mut first = flight.join();
         flight.publish_content_type(Ok("image/png".into()));
         let second = flight.join();
-        let stream = asset_stream(Arc::clone(&flight))
+        let stream = asset_stream(Arc::clone(&flight), None)
             .await
             .expect("validated stream");
 
@@ -586,6 +640,33 @@ mod tests {
         wrong_box[4..8].copy_from_slice(b"free");
         assert_eq!(
             validate_magic_prefix("image/avif", &wrong_box, true),
+            MagicStatus::Invalid
+        );
+    }
+
+    #[test]
+    fn audio_pdf_and_zip_magic_are_checked() {
+        for (kind, bytes) in [
+            ("audio/mpeg", b"ID3".as_slice()),
+            ("audio/mpeg", &[0xFF, 0xFB, 0x90]),
+            ("audio/ogg", b"OggS".as_slice()),
+            ("audio/flac", b"fLaC".as_slice()),
+            ("audio/wav", b"RIFFxxxxWAVE".as_slice()),
+            ("application/pdf", b"%PDF-1.7".as_slice()),
+            ("application/zip", b"PK\x03\x04".as_slice()),
+        ] {
+            assert_eq!(
+                validate_magic_prefix(kind, bytes, true),
+                MagicStatus::Valid,
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            validate_magic_prefix("application/pdf", b"<html>", true),
+            MagicStatus::Invalid
+        );
+        assert_eq!(
+            validate_magic_prefix("image/svg+xml", b"<svg>", true),
             MagicStatus::Invalid
         );
     }

@@ -140,7 +140,16 @@ fn build_catalog(cfg: &config::Config) -> anyhow::Result<re0auth_http::catalog::
         let mut resources = Vec::with_capacity(connector.resources.len());
         for resource in &connector.resources {
             let spec = resource.to_spec()?;
-            let schema = re0auth_http::catalog::schema_name(&connector.id, &spec.name);
+            let builtin = re0auth_http::catalog::schema_name(&connector.id, &spec.name);
+            let derived = spec
+                .view
+                .as_ref()
+                .and_then(re0auth_http::catalog::derive_view_schema);
+            let schema = builtin.map(str::to_string).or_else(|| {
+                derived.as_ref().map(|_| {
+                    re0auth_http::catalog::configured_schema_name(&connector.id, &spec.name)
+                })
+            });
             let params = spec
                 .params
                 .iter()
@@ -187,16 +196,21 @@ fn build_catalog(cfg: &config::Config) -> anyhow::Result<re0auth_http::catalog::
                 } else {
                     format!("/api/v1/raw/{}/{}", connector.id, spec.name)
                 },
-                data_schema: if binary {
+                data_schema: if binary { None } else { schema.clone() },
+                schema_json: if binary {
                     None
+                } else if builtin.is_some() {
+                    re0auth_http::catalog::schema_json(&connector.id, &spec.name)
                 } else {
-                    schema.map(str::to_string)
+                    derived
                 },
-                schema_url: if binary {
+                schema_url: if binary || schema.is_none() {
                     None
                 } else {
-                    schema
-                        .map(|_| format!("/api/v1/upstreams/{}/{}/schema", connector.id, spec.name))
+                    Some(format!(
+                        "/api/v1/upstreams/{}/{}/schema",
+                        connector.id, spec.name
+                    ))
                 },
                 response: spec.response.as_str().to_string(),
                 content_types: spec.content_types.clone(),
@@ -388,12 +402,17 @@ async fn build_data_plane(
         observer,
     } = wiring;
     let upstream_timeout = std::time::Duration::from_secs(cfg.timeouts.upstream_secs);
+    let asset_stream_timeout = std::time::Duration::from_secs(
+        cfg.timeouts
+            .asset_stream_secs
+            .max(cfg.timeouts.upstream_secs),
+    );
     // One client per connector; the global [tls] flags were already checked as
     // a ceiling in `config::validate`, so they cannot widen a connector here.
     let clients = re0auth_connectors::connector::ConnectorClients::new(
         &endpoints,
         cfg.tls.trust_config()?,
-        upstream_timeout,
+        upstream_timeout.max(asset_stream_timeout),
     )?;
     for endpoint in &endpoints {
         tracing::info!(
@@ -443,6 +462,19 @@ async fn build_data_plane(
         Arc::clone(&cache),
     )?;
 
+    let mut request_limits = re0auth_app::gateway::RequestLimits::new(cfg.limits.request_wait_ms);
+    for connector in &cfg.connectors {
+        let max = connector
+            .max_inflight_requests
+            .unwrap_or(cfg.limits.max_inflight_requests);
+        request_limits = request_limits.with_connector(&connector.id, max);
+        for resource in &connector.resources {
+            if let Some(max) = resource.max_inflight_requests {
+                request_limits = request_limits.with_resource(&connector.id, &resource.name, max);
+            }
+        }
+    }
+
     let credential_store = store.clone();
     let credential_registry = registry.clone();
     let credential_sealer = sealer.clone();
@@ -456,6 +488,7 @@ async fn build_data_plane(
         Arc::new(CircuitTracker::new(CircuitPolicy::default())),
         usize::try_from(cfg.limits.upstream_response_bytes).unwrap_or(usize::MAX),
     )
+    .with_upstream_detail(cfg.gateway.expose_upstream_detail)
     // INV-CACHE-01..03. The same instance is handed to `AuthService`, which
     // sweeps it on revoke; sharing is what makes INV-CACHE-02 hold.
     .with_cache(cache, std::time::Duration::from_secs(cfg.cache.ttl_secs))
@@ -469,8 +502,10 @@ async fn build_data_plane(
         std::time::Duration::from_secs(cfg.timeouts.request_secs),
         std::time::Duration::from_secs(cfg.timeouts.upstream_secs),
     )
+    .with_asset_stream_timeout(asset_stream_timeout)
     .with_asset_spawner(Arc::new(re0auth_runtime::spawn_detached))
     .with_observer(observer)
+    .with_request_limits(Arc::new(request_limits))
     .with_telemetry(telemetry);
     let gateway = match refresh_auth {
         Some(auth) => {

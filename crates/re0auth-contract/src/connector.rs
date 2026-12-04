@@ -143,6 +143,7 @@ impl ConnectorBroker for MockConnector {
         };
         Ok(AssetStream {
             content_type: asset.content_type,
+            disposition: None,
             body: Box::pin(futures_util::stream::iter(asset.chunks)),
         })
     }
@@ -380,7 +381,13 @@ pub async fn connector_contract_suite<C: ConnectorFixture + ?Sized>(connector: &
             UpstreamError::RateLimited {
                 retry_after_secs: Some(30),
             },
-            FaultClass::Internal,
+            FaultClass::Business,
+        ),
+        (
+            UpstreamError::Busy {
+                retry_after_secs: Some(30),
+            },
+            FaultClass::Business,
         ),
         (UpstreamError::Unavailable, FaultClass::Internal),
         (UpstreamError::Truncated, FaultClass::Internal),

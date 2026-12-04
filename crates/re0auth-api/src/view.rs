@@ -112,6 +112,80 @@ impl JsonPath {
 pub struct FieldMapping {
     pub name: String,
     pub path: JsonPath,
+    pub kind: FieldType,
+    /// Missing fields are skipped instead of failing the view.
+    pub optional: bool,
+    /// JSON null is accepted for this field.
+    pub nullable: bool,
+}
+
+/// A declared field type. `Any` keeps old configurations compatible.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FieldType {
+    Any,
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Object,
+    Array,
+    ArrayOf(Box<FieldType>),
+}
+
+impl FieldType {
+    /// Parses the compact suffix used in `view.fields` values.
+    ///
+    /// Parses `string`, `integer?`, `number|null` and similar suffixes.
+    #[must_use]
+    pub fn parse_spec(raw: &str) -> Option<(Self, bool, bool)> {
+        let mut kind = raw.trim();
+        let nullable = kind.ends_with("|null");
+        if nullable {
+            kind = kind.trim_end_matches("|null");
+        }
+        let optional = kind.ends_with('?');
+        if optional {
+            kind = kind.trim_end_matches('?');
+        }
+        Self::parse(kind).map(|parsed| (parsed, optional, nullable))
+    }
+
+    /// Supported base types; see [`Self::parse_spec`] for annotations.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim().to_ascii_lowercase();
+        if let Some(inner) = raw
+            .strip_prefix("array<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            return Self::parse(inner).map(|kind| Self::ArrayOf(Box::new(kind)));
+        }
+        match raw.as_str() {
+            "any" => Some(Self::Any),
+            "string" => Some(Self::String),
+            "integer" | "int" => Some(Self::Integer),
+            "number" => Some(Self::Number),
+            "boolean" | "bool" => Some(Self::Boolean),
+            "object" => Some(Self::Object),
+            "array" => Some(Self::Array),
+            _ => None,
+        }
+    }
+
+    fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Any => true,
+            Self::String => value.is_string(),
+            Self::Integer => value.as_i64().is_some() || value.as_u64().is_some(),
+            Self::Number => value.is_number(),
+            Self::Boolean => value.is_boolean(),
+            Self::Object => value.is_object(),
+            Self::Array => value.is_array(),
+            Self::ArrayOf(inner) => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(|item| inner.accepts(item))),
+        }
+    }
 }
 
 /// 资源声明的视图。
@@ -143,6 +217,43 @@ pub enum ViewError {
     NotAnArray,
     /// 某个字段路径取不到值。
     MissingField(String),
+    /// 字段值不符合声明的类型。
+    TypeMismatch {
+        field: String,
+        expected: FieldType,
+        actual: &'static str,
+    },
+}
+
+impl std::fmt::Display for FieldType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Any => f.write_str("any"),
+            Self::String => f.write_str("string"),
+            Self::Integer => f.write_str("integer"),
+            Self::Number => f.write_str("number"),
+            Self::Boolean => f.write_str("boolean"),
+            Self::Object => f.write_str("object"),
+            Self::Array => f.write_str("array"),
+            Self::ArrayOf(inner) => write!(f, "array<{inner}>"),
+        }
+    }
+}
+
+impl std::fmt::Display for ViewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingPath => f.write_str("path not found"),
+            Self::NotAnObject => f.write_str("expected an object"),
+            Self::NotAnArray => f.write_str("expected an array"),
+            Self::MissingField(name) => write!(f, "missing field {name}"),
+            Self::TypeMismatch {
+                field,
+                expected,
+                actual,
+            } => write!(f, "field={field} expected={expected} actual={actual}"),
+        }
+    }
 }
 
 impl ViewSpec {
@@ -175,13 +286,38 @@ impl ViewSpec {
         item.as_object().ok_or(ViewError::NotAnObject)?;
         let mut mapped = serde_json::Map::with_capacity(self.fields.len());
         for field in &self.fields {
-            let value = field
-                .path
-                .get(item)
-                .ok_or_else(|| ViewError::MissingField(field.name.clone()))?;
+            let Some(value) = field.path.get(item) else {
+                if field.optional {
+                    continue;
+                }
+                return Err(ViewError::MissingField(field.name.clone()));
+            };
+            if value.is_null() && field.nullable {
+                mapped.insert(field.name.clone(), Value::Null);
+                continue;
+            }
+            if !field.kind.accepts(value) {
+                return Err(ViewError::TypeMismatch {
+                    field: field.name.clone(),
+                    expected: field.kind.clone(),
+                    actual: json_type_name(value),
+                });
+            }
             mapped.insert(field.name.clone(), value.clone());
         }
         Ok(Value::Object(mapped))
+    }
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 
@@ -189,6 +325,20 @@ impl ViewSpec {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn collect_golden_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("golden directory") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                collect_golden_files(&path, out);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                out.push(path);
+            }
+        }
+    }
 
     fn root() -> JsonPath {
         JsonPath::parse("$").expect("root path")
@@ -222,10 +372,16 @@ mod tests {
                 FieldMapping {
                     name: "player_id".to_string(),
                     path: JsonPath::parse("$.user.id").expect("path"),
+                    kind: FieldType::Any,
+                    optional: false,
+                    nullable: false,
                 },
                 FieldMapping {
                     name: "score".to_string(),
                     path: JsonPath::parse("$.score").expect("path"),
+                    kind: FieldType::Any,
+                    optional: false,
+                    nullable: false,
                 },
             ],
         };
@@ -238,6 +394,152 @@ mod tests {
     }
 
     #[test]
+    fn declared_types_reject_mismatched_values() {
+        let spec = ViewSpec {
+            data_path: root(),
+            items_path: None,
+            fields: vec![FieldMapping {
+                name: "score".to_string(),
+                path: JsonPath::parse("$.score").expect("path"),
+                kind: FieldType::Integer,
+                optional: false,
+                nullable: false,
+            }],
+        };
+        assert_eq!(
+            spec.apply(&json!({"score": "100"})),
+            Err(ViewError::TypeMismatch {
+                field: "score".to_string(),
+                expected: FieldType::Integer,
+                actual: "string",
+            })
+        );
+        assert!(spec.apply(&json!({"score": 100})).is_ok());
+    }
+
+    #[test]
+    fn optional_fields_are_omitted_and_nullable_fields_keep_null() {
+        let spec = ViewSpec {
+            data_path: root(),
+            items_path: None,
+            fields: vec![
+                FieldMapping {
+                    name: "optional".to_string(),
+                    path: JsonPath::parse("$.missing").expect("path"),
+                    kind: FieldType::String,
+                    optional: true,
+                    nullable: false,
+                },
+                FieldMapping {
+                    name: "nullable".to_string(),
+                    path: JsonPath::parse("$.nil").expect("path"),
+                    kind: FieldType::String,
+                    optional: false,
+                    nullable: true,
+                },
+            ],
+        };
+        assert_eq!(
+            spec.apply(&json!({"nil": null})),
+            Ok(ViewOutput::Single(json!({"nullable": null})))
+        );
+    }
+
+    #[test]
+    fn typed_arrays_validate_every_element() {
+        let spec = ViewSpec {
+            data_path: root(),
+            items_path: None,
+            fields: vec![FieldMapping {
+                name: "scores".to_string(),
+                path: JsonPath::parse("$.scores").expect("path"),
+                kind: FieldType::ArrayOf(Box::new(FieldType::Integer)),
+                optional: false,
+                nullable: false,
+            }],
+        };
+        assert!(spec.apply(&json!({"scores": [1, 2]})).is_ok());
+        assert!(spec.apply(&json!({"scores": []})).is_ok());
+        assert_eq!(
+            spec.apply(&json!({"scores": [1, "2"]})),
+            Err(ViewError::TypeMismatch {
+                field: "scores".to_string(),
+                expected: FieldType::ArrayOf(Box::new(FieldType::Integer)),
+                actual: "array",
+            })
+        );
+    }
+
+    #[test]
+    fn golden_views_match_all_four_connectors() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../golden");
+        let mut files = Vec::new();
+        collect_golden_files(&dir, &mut files);
+        assert!(files.len() >= 4, "four connector goldens are required");
+        for path in files {
+            let raw = std::fs::read_to_string(&path).expect("read golden");
+            let doc: Value = serde_json::from_str(&raw).expect("golden is JSON");
+            let fields = doc["fields"]
+                .as_object()
+                .expect("fields object")
+                .iter()
+                .map(|(name, raw)| {
+                    let raw = raw.as_str().expect("field path string");
+                    let (path, kind, optional, nullable) = match raw.split_once('|') {
+                        Some((path, kind)) => {
+                            let (kind, optional, nullable) =
+                                FieldType::parse_spec(kind).expect("known field type");
+                            (path, kind, optional, nullable)
+                        }
+                        None => (raw, FieldType::Any, false, false),
+                    };
+                    FieldMapping {
+                        name: name.clone(),
+                        path: JsonPath::parse(path).expect("valid field path"),
+                        kind,
+                        optional,
+                        nullable,
+                    }
+                })
+                .collect();
+            let spec = if let Some(items_path) = doc.get("items_path").and_then(Value::as_str) {
+                ViewSpec {
+                    data_path: root(),
+                    items_path: Some(JsonPath::parse(items_path).expect("valid items path")),
+                    fields,
+                }
+            } else {
+                ViewSpec {
+                    data_path: JsonPath::parse(
+                        doc["data_path"].as_str().expect("data_path string"),
+                    )
+                    .expect("valid data path"),
+                    items_path: None,
+                    fields,
+                }
+            };
+            let output = spec
+                .apply(&doc["upstream_body"])
+                .expect("golden body applies");
+            let actual = match output {
+                ViewOutput::Single(value) => value,
+                ViewOutput::Items(items) => Value::Array(items),
+            };
+            assert_eq!(
+                actual,
+                doc["expected_view"],
+                "{} output drifted",
+                path.display()
+            );
+            assert!(
+                doc["expected_error"].is_null(),
+                "{} has an error expectation",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
     fn a_view_fails_instead_of_mapping_null() {
         let spec = ViewSpec {
             data_path: JsonPath::parse("$.data").expect("path"),
@@ -245,6 +547,9 @@ mod tests {
             fields: vec![FieldMapping {
                 name: "missing".to_string(),
                 path: JsonPath::parse("$.nope").expect("path"),
+                kind: FieldType::Any,
+                optional: false,
+                nullable: false,
             }],
         };
         let body = json!({"data": {"user": {"id": "42"}}});
@@ -269,6 +574,9 @@ mod tests {
             fields: vec![FieldMapping {
                 name: "id".to_string(),
                 path: JsonPath::parse("$.id").expect("path"),
+                kind: FieldType::Any,
+                optional: false,
+                nullable: false,
             }],
         };
         let body = json!({"data": {"items": [{"id": "a", "x": 1}, {"id": "b"}]}});

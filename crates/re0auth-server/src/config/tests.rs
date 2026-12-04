@@ -107,6 +107,7 @@ fn timeout_defaults_are_conservative() {
     let cfg = example();
     assert_eq!(cfg.timeouts.request_secs, 30);
     assert_eq!(cfg.timeouts.upstream_secs, 10);
+    assert_eq!(cfg.timeouts.asset_stream_secs, 60);
 }
 
 #[test]
@@ -572,6 +573,10 @@ fn config_with_connector_oauth(oauth: ConnectorOAuthConfig) -> Config {
         headers: Vec::new(),
         oauth: Some(oauth),
         token: None,
+        max_inflight_requests: None,
+        timeout_secs: None,
+        total_timeout_secs: None,
+        max_retries: None,
     });
     cfg
 }
@@ -839,10 +844,17 @@ pub(super) fn resource_with_view(view: Option<ViewConfig>) -> ResourceConfig {
         body_json: None,
         view,
         params: Vec::new(),
+        pagination: None,
         response: None,
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        max_inflight_requests: None,
+        timeout_secs: None,
+        total_timeout_secs: None,
+        max_retries: None,
+        disposition: None,
+        filename: None,
         headers: Vec::new(),
     }
 }
@@ -898,6 +910,7 @@ pub(super) fn phihub_resource(name: &str, path: &str, fields: &[(&str, &str)]) -
         )])),
         body_json: None,
         params: Vec::new(),
+        pagination: None,
         view: Some(ViewConfig {
             data_path: Some("$.data".to_string()),
             items_path: None,
@@ -912,6 +925,12 @@ pub(super) fn phihub_resource(name: &str, path: &str, fields: &[(&str, &str)]) -
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        max_inflight_requests: None,
+        timeout_secs: None,
+        total_timeout_secs: None,
+        max_retries: None,
+        disposition: None,
+        filename: None,
         headers: Vec::new(),
     }
 }
@@ -1137,10 +1156,17 @@ fn resource_with_params(params: Vec<ParamConfig>, method: &str) -> ResourceConfi
         body_json: None,
         view: None,
         params,
+        pagination: None,
         response: None,
         content_types: Vec::new(),
         max_bytes: None,
         shared: false,
+        max_inflight_requests: None,
+        timeout_secs: None,
+        total_timeout_secs: None,
+        max_retries: None,
+        disposition: None,
+        filename: None,
         headers: Vec::new(),
     }
 }

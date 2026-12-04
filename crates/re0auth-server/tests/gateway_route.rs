@@ -23,7 +23,7 @@ use re0auth_api::ports::{
     Binding, BindingStatus, Client, ClientStatus, Consent, Storage, User, UserRole,
 };
 use re0auth_api::secret::SecretSealer;
-use re0auth_api::view::{FieldMapping, JsonPath, ViewSpec};
+use re0auth_api::view::{FieldMapping, FieldType, JsonPath, ViewSpec};
 use re0auth_api::{BindingId, ClientId, Clock, ConsentId, SecretString, UserId};
 use re0auth_app::auth::AuthService;
 use re0auth_app::circuit::{CircuitPolicy, CircuitTracker};
@@ -144,6 +144,9 @@ async fn fixture_with_gateway(rate: Arc<dyn RateLimiter>, with_gateway: bool) ->
                     fields: vec![FieldMapping {
                         name: "player".to_string(),
                         path: JsonPath::parse("$.user.id").expect("path"),
+                        kind: FieldType::Any,
+                        optional: false,
+                        nullable: false,
                     }],
                 }),
             // A list view: the only shape that accepts limit/cursor.
@@ -157,6 +160,9 @@ async fn fixture_with_gateway(rate: Arc<dyn RateLimiter>, with_gateway: bool) ->
                     fields: vec![FieldMapping {
                         name: "id".to_string(),
                         path: JsonPath::parse("$.id").expect("path"),
+                        kind: FieldType::Any,
+                        optional: false,
+                        nullable: false,
                     }],
                 }),
             ResourceSpec::new("song", "/v1/songs/{song}")
@@ -771,6 +777,12 @@ async fn a_missing_view_path_is_upstream_contract_changed() {
     );
     let error: serde_json::Value = serde_json::from_slice(&body).expect("problem body");
     assert_eq!(error["code"], "upstream_contract_changed");
+    assert!(
+        error["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("player")),
+        "the failing field must be named: {error}"
+    );
 }
 
 /// The anonymous budget must be charged before the JWT is verified; otherwise a
@@ -1064,6 +1076,7 @@ async fn binary_asset_route_streams_configured_bytes_and_headers() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "image/png");
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(response.headers()["vary"], "Accept");
     assert_eq!(response.headers()["cache-control"], "no-store");
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
