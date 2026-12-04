@@ -6,10 +6,11 @@
 //! database with one connection, which keeps the measurement about query
 //! count and cryptography rather than disk latency.
 
+use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use re0auth_adapters::client_secret::HmacClientSecretHasher;
 use re0auth_adapters::crypto::RsaTokenSigner;
 use re0auth_adapters::random::OsRandom;
