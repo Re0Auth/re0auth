@@ -1,12 +1,15 @@
 # Keep in sync with the `[advisories] ignore` list in deny.toml.
 
 [advisories]
-# Both advisories describe secret-dependent timing branches in *private key*
+# RUSTSEC-2023-0071 is a secret-dependent timing branch in `rsa` *private key*
 # operations. This repository is an OIDC relying party: it only ever builds
-# `rsa::RsaPublicKey` / `p256::ecdsa::VerifyingKey` from a JWKS and verifies
-# signatures. It never instantiates `CoreRsaPrivateSigningKey`, so no private
-# key exists in the process for these branches to leak. No upgrade path exists
-# today: `rsa` has `patched = []`, and `crypto-bigint` 0.5.x cannot move to the
-# fixed 0.7.6 because `elliptic-curve` 0.13 pins the 0.5 line. Revisit if this
-# crate ever signs tokens.
-ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387"]
+# `rsa::RsaPublicKey` from a JWKS and verifies signatures, never
+# `CoreRsaPrivateSigningKey`, so no private key exists in the process for the
+# branch to leak. No upgrade path exists (`rsa` has `patched = []`). Revisit if
+# this crate ever signs tokens.
+#
+# RUSTSEC-2026-0543 marks `chrono` unmaintained in every version. It is used for
+# ID-token clock comparisons and is pinned by `oauth2`/`openidconnect`; no fixed
+# release exists, and moving to `time`/`jiff` needs an upstream swap. The
+# advisory carries no vulnerability. Revisit when `openidconnect` drops chrono.
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0543"]
