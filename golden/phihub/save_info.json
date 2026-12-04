@@ -1,0 +1,13 @@
+{
+  "data_path": "$.data",
+  "fields": {
+    "player_id": "$.player_id|string",
+    "updated_at": "$.updated_at|string"
+  },
+  "upstream_body": {
+    "code": 0,
+    "data": {"player_id": "player-1", "updated_at": "2026-01-01T00:00:00Z"}
+  },
+  "expected_view": {"player_id": "player-1", "updated_at": "2026-01-01T00:00:00Z"},
+  "expected_error": null
+}

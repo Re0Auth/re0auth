@@ -1,0 +1,12 @@
+{
+  "data_path": "$.data.player",
+  "fields": {
+    "player_id": "$.id|string",
+    "name": "$.name|string"
+  },
+  "upstream_body": {
+    "data": {"player": {"id": "player-1", "name": "player"}}
+  },
+  "expected_view": {"player_id": "player-1", "name": "player"},
+  "expected_error": null
+}

@@ -1,0 +1,12 @@
+{
+  "items_path": "$.data.records",
+  "fields": {
+    "song_id": "$.song_id|string",
+    "score": "$.score|number"
+  },
+  "upstream_body": {
+    "data": {"records": [{"song_id": "song-1", "score": 99.5}]}
+  },
+  "expected_view": [{"song_id": "song-1", "score": 99.5}],
+  "expected_error": null
+}
