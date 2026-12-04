@@ -490,7 +490,7 @@ fn api_semver_gate_is_wired() {
 #[test]
 fn config_example_parses() {
     let text = fs::read_to_string(root().join("config.example.toml")).expect("config example");
-    let value: toml::Value = text.parse().expect("valid TOML");
+    let value: toml::Value = toml::from_str(&text).expect("valid TOML");
     assert!(
         value
             .get("server")

@@ -70,9 +70,9 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tokio-util = "0.7"
-toml = "0.8"
+toml = "1"
 tower = "0.5"
-tower-http = { version = "0.6", default-features = false, features = ["timeout"] }
+tower-http = { version = "0.7", default-features = false, features = ["timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter", "std"] }
 url = "2"
