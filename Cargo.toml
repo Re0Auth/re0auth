@@ -33,7 +33,7 @@ base64 = "0.23"
 bytes = "1"
 futures-util = "0.3"
 headers = "0.4"
-pem = "3"
+pem = "4"
 parking_lot = "0.12"
 percent-encoding = "2.3"
 prometheus = { version = "0.14", default-features = false }
@@ -45,7 +45,7 @@ governor = { version = "0.10", default-features = false, features = ["std", "das
 hkdf = "0.13"
 hmac = "0.13"
 ipnet = "2"
-jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 mime = "0.3"
 maud = "0.27"
 mime_guess = "2"
