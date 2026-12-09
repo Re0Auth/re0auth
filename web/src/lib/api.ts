@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { copy } from '#lib/copy.ts';
+import { hasKey, t } from '#lib/i18n.ts';
 
 export class ApiError extends Error {
 	status: number;
@@ -26,6 +26,10 @@ export type Provider = z.infer<typeof providerSchema>;
 
 export const missingBindingSchema = z.object({
 	upstream_id: z.string(),
+	display_name: z.string(),
+	oauth: z.boolean(),
+	token: z.boolean(),
+	token_guide: z.string().nullable(),
 	scopes: z.array(z.string())
 });
 
@@ -35,6 +39,9 @@ export const pendingSchema = z.object({
 	request_id: z.string(),
 	client_id: z.string(),
 	client_name: z.string(),
+	client_description: z.string(),
+	client_homepage_url: z.string(),
+	client_logo_url: z.string(),
 	redirect_uri: z.string().url(),
 	scopes: z.array(z.string()),
 	expires_at: z.number().int().nonnegative(),
@@ -42,6 +49,45 @@ export const pendingSchema = z.object({
 	// connected. The consent screen offers the missing step; the data plane
 	// re-checks the binding on every read regardless.
 	missing_bindings: z.array(missingBindingSchema)
+});
+
+export const pendingDeviceSchema = z.object({
+	user_code: z.string(),
+	client_id: z.string(),
+	client_name: z.string(),
+	client_description: z.string(),
+	client_homepage_url: z.string(),
+	client_logo_url: z.string(),
+	scopes: z.array(z.string()),
+	missing_bindings: z.array(missingBindingSchema),
+	expires_at: z.number().int().nonnegative()
+});
+
+export const onboardingSchema = z.object({
+	provider: z.string(),
+	display_name: z.string(),
+	return_to: z.string(),
+	expires_at: z.number().int().nonnegative()
+});
+
+export const sessionItemSchema = z.object({
+	id: z.string(),
+	current: z.boolean(),
+	user_agent: z.string(),
+	ip_prefix: z.string(),
+	created_at: z.number().int().nonnegative(),
+	last_seen_at: z.number().int().nonnegative(),
+	expires_at: z.number().int().nonnegative()
+});
+
+export const activityItemSchema = z.object({
+	id: z.string(),
+	action: z.string(),
+	occurred_at: z.number().int().nonnegative(),
+	target: z.string(),
+	client_id: z.string().nullable(),
+	outcome: z.string(),
+	detail: z.string()
 });
 
 export type PendingConsent = z.infer<typeof pendingSchema>;
@@ -75,6 +121,10 @@ export const authorizationsSchema = z.array(authorizationSchema);
 export const bindingSchema = z.object({
 	id: z.string(),
 	connector: z.string(),
+	upstream_user_id: z.string(),
+	upstream_display_name: z.string(),
+	account_label: z.string(),
+	is_default: z.boolean(),
 	status: z.string(),
 	created_at: z.number().int().nonnegative(),
 	updated_at: z.number().int().nonnegative(),
@@ -92,7 +142,8 @@ export const bindableUpstreamSchema = z.object({
 	id: z.string(),
 	display_name: z.string(),
 	oauth: z.boolean(),
-	token: z.boolean()
+	token: z.boolean(),
+	token_guide: z.string().nullable()
 });
 
 export const bindableUpstreamsSchema = z.object({
@@ -108,6 +159,8 @@ export type BindableUpstream = z.infer<typeof bindableUpstreamSchema>;
 
 export const identitySchema = z.object({
 	id: z.string(),
+	provider: z.string(),
+	display_label: z.string(),
 	issuer: z.string()
 });
 
@@ -125,7 +178,9 @@ export const failedRevocationSchema = z.object({
 
 export const bindingRevocationSchema = z.object({
 	revoked: z.number().int().nonnegative(),
-	failed: z.array(failedRevocationSchema)
+	queued: z.number().int().nonnegative(),
+	failed: z.array(failedRevocationSchema),
+	promoted_default_id: z.string().nullable()
 });
 
 // ---- 管理 API -----------------------------------------------------------
@@ -144,6 +199,9 @@ export type AdminStats = z.infer<typeof adminStatsSchema>;
 export const adminClientSchema = z.object({
 	id: z.string(),
 	name: z.string(),
+	description: z.string(),
+	homepage_url: z.string(),
+	logo_url: z.string(),
 	redirect_uris: z.array(z.string()),
 	allowed_scopes: z.array(z.string()),
 	raw_access: z.boolean(),
@@ -279,7 +337,7 @@ function csrfToken(): string | null {
 
 async function decodeError(response: Response): Promise<ApiError> {
 	let code = `http_${response.status}`;
-	let message = response.statusText || copy.errors.requestFailed;
+	let message = response.statusText || t('errors.requestFailed');
 	try {
 		const body = await response.json();
 		const oauth = oauthErrorSchema.safeParse(body);
@@ -315,7 +373,7 @@ export async function apiGet<T>(path: string, schema: z.ZodType<T>): Promise<T> 
 function requireCsrf(): string {
 	const csrf = csrfToken();
 	if (!csrf) {
-		throw new ApiError(401, 'missing_csrf', copy.errors.missingCsrf);
+		throw new ApiError(401, 'missing_csrf', t('errors.missingCsrf'));
 	}
 	return csrf;
 }
@@ -414,4 +472,176 @@ export function currentLocation(): string {
 
 export function readQuery(name: string): string {
 	return new URLSearchParams(window.location.search).get(name) ?? '';
+}
+
+export function codeMessage(code: string, fallback?: string): string {
+	const key = `errors.${code}`;
+	if (hasKey(key)) return t(key);
+	if (hasKey(code)) return t(code);
+	return fallback || t('errors.requestFailed');
+}
+
+export function errorMessage(error: unknown): string {
+	if (error instanceof ApiError) {
+		return codeMessage(error.code, error.message);
+	}
+	if (error instanceof Error && error.message) {
+		return error.message;
+	}
+	return t('errors.requestFailed');
+}
+
+export type PendingDevice = z.infer<typeof pendingDeviceSchema>;
+export type OnboardingView = z.infer<typeof onboardingSchema>;
+export type SessionItem = z.infer<typeof sessionItemSchema>;
+export type ActivityItem = z.infer<typeof activityItemSchema>;
+export type BindingRevocation = z.infer<typeof bindingRevocationSchema>;
+
+export interface CatalogResourceItem {
+	name: string;
+	method: string;
+	upstream_method: string;
+	scope: string;
+	path: string;
+	raw_path: string;
+	response: string;
+	shared: boolean;
+	paginated: boolean;
+}
+
+export interface CatalogConnectorItem {
+	id: string;
+	display_name: string;
+	bindable: boolean;
+	openapi_public: boolean;
+	resources: CatalogResourceItem[];
+}
+
+export interface CatalogResponse {
+	connectors: CatalogConnectorItem[];
+}
+
+const onboardingOutcomeSchema = z.object({
+	redirect_to: z.string()
+});
+
+async function sendPublicPost(path: string, body?: unknown): Promise<Response> {
+	const headers: Record<string, string> = { Accept: 'application/json' };
+	if (body !== undefined) {
+		headers['Content-Type'] = 'application/json';
+	}
+	const response = await fetch(path, {
+		method: 'POST',
+		credentials: 'include',
+		headers,
+		body: body === undefined ? undefined : JSON.stringify(body)
+	});
+	if (!response.ok) {
+		throw await decodeError(response);
+	}
+	return response;
+}
+
+export async function getOnboarding(): Promise<OnboardingView> {
+	return apiGet('/api/onboarding', onboardingSchema);
+}
+
+export async function completeOnboarding(displayName: string): Promise<{ redirect_to: string }> {
+	const response = await sendPublicPost('/api/onboarding/complete', { display_name: displayName });
+	return onboardingOutcomeSchema.parse(await response.json());
+}
+
+export async function claimOnboarding(): Promise<{ redirect_to: string }> {
+	return apiPost('/api/onboarding/claim', undefined, onboardingOutcomeSchema);
+}
+
+export async function cancelOnboarding(): Promise<void> {
+	const response = await sendPublicPost('/api/onboarding/cancel');
+	await response.body?.cancel();
+}
+
+export async function updateMe(displayName: string): Promise<z.infer<typeof userSchema>> {
+	return apiPatch('/api/me', { display_name: displayName }, userSchema);
+}
+
+export async function listSessions(): Promise<SessionItem[]> {
+	return apiGet('/api/me/sessions', z.array(sessionItemSchema));
+}
+
+export async function revokeSession(id: string): Promise<void> {
+	return apiDelete(`/api/me/sessions/${encodeURIComponent(id)}`);
+}
+
+export async function listActivity(limit = 50): Promise<ActivityItem[]> {
+	return apiGet(`/api/me/activity?limit=${limit}`, z.array(activityItemSchema));
+}
+
+export async function getMeCatalog(): Promise<CatalogResponse> {
+	const response = await fetch('/api/me/catalog', {
+		credentials: 'include',
+		headers: { Accept: 'application/json' }
+	});
+	if (!response.ok) {
+		throw await decodeError(response);
+	}
+	return (await response.json()) as CatalogResponse;
+}
+
+export async function updateBindingMeta(
+	id: string,
+	patch: { account_label?: string; is_default?: boolean }
+): Promise<Binding> {
+	return apiPatch(`/api/me/bindings/${encodeURIComponent(id)}`, patch, bindingSchema);
+}
+
+export async function getPendingDevice(userCode: string): Promise<PendingDevice> {
+	const query = new URLSearchParams({ user_code: userCode });
+	return apiGet(`/api/device/pending?${query.toString()}`, pendingDeviceSchema);
+}
+
+export async function decideDevice(
+	userCode: string,
+	decision: 'approve' | 'deny'
+): Promise<void> {
+	return apiPostNoContent('/api/device/decide', { user_code: userCode, decision });
+}
+
+export async function triggerKillswitch(userId?: string): Promise<BindingRevocation> {
+	return apiPost('/api/admin/killswitch', userId ? { user_id: userId } : {}, bindingRevocationSchema);
+}
+
+export function describeScope(
+	scope: string,
+	catalog?: CatalogConnectorItem[]
+): { scope: string; label: string; description: string } {
+	if (scope === 'openid') {
+		return { scope, label: t('scopes.openid.label'), description: t('scopes.openid.desc') };
+	}
+	if (scope === 'profile') {
+		return { scope, label: t('scopes.profile.label'), description: t('scopes.profile.desc') };
+	}
+	if (scope === 'offline_access') {
+		return {
+			scope,
+			label: t('scopes.offline_access.label'),
+			description: t('scopes.offline_access.desc')
+		};
+	}
+	if (catalog) {
+		for (const connector of catalog) {
+			for (const resource of connector.resources) {
+				if (resource.scope === scope) {
+					return {
+						scope,
+						label: t('scopes.readResource', {
+							connector: connector.display_name || connector.id,
+							resource: resource.name
+						}),
+						description: `${resource.method} ${resource.path}`
+					};
+				}
+			}
+		}
+	}
+	return { scope, label: scope, description: '' };
 }

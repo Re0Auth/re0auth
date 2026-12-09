@@ -63,29 +63,48 @@ async fn baseline_tracking_allows_fresh_and_prepared_databases() {
             .fetch_one(&fresh.pool)
             .await
             .expect("fresh migration"),
-        2
+        3
     );
     fresh.close().await;
 
     let path = std::env::temp_dir().join(format!("re0auth-baseline-{}.db", Uuid::now_v7()));
     let url = format!("sqlite://{}", path.display());
-    let first = SqliteStore::connect_with(&url, DatabaseOptions::default())
+    let options = SqliteConnectOptions::from_str(&url)
+        .expect("connect options")
+        .create_if_missing(true);
+    let pool = SqlitePool::connect_with(options)
         .await
-        .expect("initial store");
+        .expect("existing baseline database");
+    sqlx::raw_sql(include_str!("../../migrations/0001_baseline.sql"))
+        .execute(&pool)
+        .await
+        .expect("baseline schema");
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0002_binding_revocation_generation.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("generation schema");
+    sqlx::query(
+        "CREATE TABLE _sqlx_migrations (\
+         version BIGINT PRIMARY KEY,\
+         description TEXT NOT NULL,\
+         installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,\
+         success BOOLEAN NOT NULL,\
+         checksum BLOB NOT NULL,\
+         execution_time BIGINT NOT NULL\
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("empty _sqlx_migrations for controlled cutover");
     sqlx::query(
         "INSERT INTO users (id, display_name, role, created_at, updated_at) \
          VALUES ('prepared-user', 'prepared', 'user', 1, 1)",
     )
-    .execute(&first.pool)
+    .execute(&pool)
     .await
     .expect("business row");
-    first.close().await;
-
-    let pool = SqlitePool::connect(&url).await.expect("existing database");
-    sqlx::query("DELETE FROM _sqlx_migrations")
-        .execute(&pool)
-        .await
-        .expect("prepare controlled cutover");
     pool.close().await;
 
     let migrated = SqliteStore::connect_with(&url, DatabaseOptions::default())
@@ -96,7 +115,7 @@ async fn baseline_tracking_allows_fresh_and_prepared_databases() {
             .fetch_one(&migrated.pool)
             .await
             .expect("cutover migration"),
-        2
+        3
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>(

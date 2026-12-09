@@ -10,9 +10,11 @@ use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use percent_encoding::percent_decode_str;
+use re0auth_api::BindingId;
 use re0auth_api::connector::AssetResponse;
 use re0auth_api::rate::Lane;
 use re0auth_app::gateway::{GatewayRequest, Pagination};
+use uuid::Uuid;
 
 use crate::authz::{GatewayIdentity, gateway_identity};
 use crate::parsers::has_malformed_escape;
@@ -124,7 +126,8 @@ pub(crate) async fn fetch_upstream(
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let params = parse_query(raw.as_deref())?;
+    let mut params = parse_query(raw.as_deref())?;
+    let binding_id = extract_binding_id(&headers, &mut params)?;
     let pagination = pagination(&params)?;
     fetch(
         state,
@@ -132,6 +135,7 @@ pub(crate) async fn fetch_upstream(
         (connector, resource),
         headers,
         false,
+        binding_id,
         &params,
         pagination,
     )
@@ -168,7 +172,8 @@ pub(crate) async fn fetch_asset(
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let params = parse_query(raw.as_deref())?;
+    let mut params = parse_query(raw.as_deref())?;
+    let binding_id = extract_binding_id(&headers, &mut params)?;
     let Some(gateway) = state.gateway.clone() else {
         charge_unauthenticated(
             &state,
@@ -208,6 +213,7 @@ pub(crate) async fn fetch_asset(
                 granted_scopes: &scopes,
                 connector_id,
                 resource: &resource,
+                binding_id,
                 raw: false,
                 correlation_id: request_id::of(&headers),
                 params: &params,
@@ -283,7 +289,8 @@ pub(crate) async fn fetch_raw(
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let params = parse_query(raw.as_deref())?;
+    let mut params = parse_query(raw.as_deref())?;
+    let binding_id = extract_binding_id(&headers, &mut params)?;
     let pagination = pagination(&params)?;
     fetch(
         state,
@@ -291,6 +298,7 @@ pub(crate) async fn fetch_raw(
         (connector, resource),
         headers,
         true,
+        binding_id,
         &params,
         pagination,
     )
@@ -366,12 +374,48 @@ fn pagination(params: &BTreeMap<String, Vec<String>>) -> Result<Pagination, ApiE
     })
 }
 
+fn extract_binding_id(
+    headers: &HeaderMap,
+    params: &mut BTreeMap<String, Vec<String>>,
+) -> Result<Option<BindingId>, ApiError> {
+    let header_value = match headers.get("x-binding-id") {
+        Some(raw) => Some(
+            raw.to_str()
+                .ok()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| invalid_request("invalid X-Binding-Id header", Shape::Problem))?
+                .to_string(),
+        ),
+        None => None,
+    };
+    let query_value = single_value(params, "binding_id")?.map(ToString::to_string);
+    params.remove("binding_id");
+    let raw = match (header_value, query_value) {
+        (Some(h), Some(q)) if h != q => {
+            return Err(invalid_request(
+                "conflicting binding_id header and query parameter",
+                Shape::Problem,
+            ));
+        }
+        (Some(h), _) => h,
+        (None, Some(q)) => q,
+        (None, None) => return Ok(None),
+    };
+    let id = Uuid::parse_str(&raw)
+        .map(BindingId)
+        .map_err(|_| invalid_request("binding_id must be a UUID", Shape::Problem))?;
+    Ok(Some(id))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn fetch(
     state: AppState,
     addr: SocketAddr,
     (connector, resource): (String, String),
     headers: HeaderMap,
     raw: bool,
+    binding_id: Option<BindingId>,
     params: &BTreeMap<String, Vec<String>>,
     pagination: Pagination,
 ) -> Result<Response, ApiError> {
@@ -410,6 +454,7 @@ async fn fetch(
             granted_scopes: &scopes,
             connector_id,
             resource: &resource,
+            binding_id,
             raw,
             correlation_id: request_id::of(&headers),
             params,

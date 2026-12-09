@@ -54,6 +54,9 @@ const RATE_PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// frequent sweep would only add write pressure for no benefit.
 const RETENTION_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(21_600);
 
+/// How often due outbox upstream revocations are retried (F-6).
+const OUTBOX_DRAIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Bounded access-telemetry queue (ADR-0025). Full means drop-and-count, so the
 /// gateway's hot path never waits on the database.
 const TELEMETRY_CHANNEL_CAPACITY: usize = 1_024;
@@ -391,7 +394,11 @@ struct DataPlaneWiring {
 async fn build_data_plane(
     cfg: &config::Config,
     wiring: DataPlaneWiring,
-) -> anyhow::Result<(GatewayService, Option<BindingService>)> {
+) -> anyhow::Result<(
+    GatewayService,
+    Option<BindingService>,
+    Option<Arc<dyn ScheduledTask>>,
+)> {
     let DataPlaneWiring {
         store,
         clock,
@@ -451,7 +458,7 @@ async fn build_data_plane(
     // Binding is opt-in per connector: a connector without endpoints can still
     // serve data for bindings issued elsewhere, but the routes stay 404 rather
     // than sending a user to an authorization page we cannot redeem.
-    let (binding, refresh_auth) = build_binding(
+    let (binding, refresh_auth, outbox_drain) = build_binding(
         cfg,
         store.clone(),
         registry.clone(),
@@ -520,13 +527,37 @@ async fn build_data_plane(
         }
         None => gateway,
     };
-    Ok((gateway, binding))
+    Ok((gateway, binding, outbox_drain))
 }
 
 type BuiltBinding = (
     Option<BindingService>,
     Option<Arc<dyn re0auth_api::connector::ConnectorRefresh>>,
+    Option<Arc<dyn ScheduledTask>>,
 );
+
+fn token_guide(token: &config::ConnectorTokenConfig) -> Option<String> {
+    token.guide.clone()
+}
+
+fn hint_metadata(
+    connectors: &[config::ConnectorConfig],
+) -> std::collections::BTreeMap<String, re0auth_app::hints::UpstreamHintMeta> {
+    connectors
+        .iter()
+        .map(|connector| {
+            (
+                connector.id.clone(),
+                re0auth_app::hints::UpstreamHintMeta {
+                    display_name: connector.effective_display_name().to_string(),
+                    oauth: connector.oauth.is_some(),
+                    token: connector.token.is_some(),
+                    token_guide: connector.token.as_ref().and_then(token_guide),
+                },
+            )
+        })
+        .collect()
+}
 
 /// Builds the binding service when at least one connector declares endpoints.
 #[allow(clippy::too_many_arguments)]
@@ -559,7 +590,7 @@ fn build_binding(
         }
     }
     if configs.is_empty() && token_configs.is_empty() {
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
 
     // The only place that can enumerate bindable upstreams: the registry resolves
@@ -573,6 +604,7 @@ fn build_binding(
             display_name: connector.effective_display_name().to_string(),
             oauth: connector.oauth.is_some(),
             token: connector.token.is_some(),
+            token_guide: connector.token.as_ref().and_then(token_guide),
         })
         .collect();
     bindable.sort_by(|left, right| left.id.cmp(&right.id));
@@ -582,6 +614,15 @@ fn build_binding(
             .with_token_configs(token_configs),
     );
     let refresh: Arc<dyn re0auth_api::connector::ConnectorRefresh> = auth.clone();
+    let drain_auth: Arc<dyn re0auth_api::connector::ConnectorAuth> = auth.clone();
+    let drain_job: Arc<dyn ScheduledTask> = Arc::new(re0auth_app::UpstreamRevocationDrainJob::new(
+        store.clone(),
+        registry.clone(),
+        drain_auth,
+        sealer.clone(),
+        clock.clone(),
+        OUTBOX_DRAIN_INTERVAL,
+    ));
     let binding = BindingService::new(
         store,
         registry,
@@ -596,7 +637,7 @@ fn build_binding(
     )
     .with_bindable_upstreams(bindable)
     .with_cache(cache);
-    Ok((Some(binding), Some(refresh)))
+    Ok((Some(binding), Some(refresh), Some(drain_job)))
 }
 
 /// Converts one connector's config into the adapter's, reading every field.
@@ -855,10 +896,10 @@ async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         Arc::new(client_secret_hasher(&cfg)?),
         &cfg.server.issuer,
     )
-    .with_binding_hints(Arc::new(re0auth_app::hints::ScopeBindingHints::new(
-        store.clone(),
-        scope_index(&endpoints),
-    )));
+    .with_binding_hints(Arc::new(
+        re0auth_app::hints::ScopeBindingHints::new(store.clone(), scope_index(&endpoints))
+            .with_metadata(hint_metadata(&cfg.connectors)),
+    ));
     // INV-IDP-01: one provider per configured entry, each bound to its name.
     // Built in configuration order so a single-provider setup needs no selector.
     let mut idps = Vec::with_capacity(cfg.identity_providers.len());
@@ -970,8 +1011,8 @@ async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     let (telemetry_sink, telemetry_receiver, telemetry_dropped) =
         re0auth_runtime::telemetry::channel(TELEMETRY_CHANNEL_CAPACITY);
 
-    if !cfg.connectors.is_empty() {
-        let (gateway, binding) = build_data_plane(
+    let outbox_drain = if !cfg.connectors.is_empty() {
+        let (gateway, binding, outbox_drain) = build_data_plane(
             &cfg,
             DataPlaneWiring {
                 store: store.clone(),
@@ -1000,9 +1041,11 @@ async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         if let Some(binding) = binding {
             state = state.with_binding(Arc::new(binding));
         }
+        outbox_drain
     } else {
         tracing::info!("gateway disabled: no connectors configured");
-    }
+        None
+    };
 
     // B1: the admin surface shares the storage, clock and hasher with the rest of
     // the server, and gets the same cache so a killswitch revoke can invalidate
@@ -1068,11 +1111,15 @@ async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         TELEMETRY_FLUSH_INTERVAL,
         telemetry_dropped,
     ));
-    let scheduler_handle = scheduler.start(vec![
+    let mut scheduled: Vec<Arc<dyn ScheduledTask>> = vec![
         sweep as Arc<dyn ScheduledTask>,
         prune as Arc<dyn ScheduledTask>,
         retention as Arc<dyn ScheduledTask>,
-    ]);
+    ];
+    if let Some(drain_job) = outbox_drain {
+        scheduled.push(drain_job);
+    }
+    let scheduler_handle = scheduler.start(scheduled);
     let telemetry_handle = telemetry_scheduler.start(vec![telemetry as Arc<dyn ScheduledTask>]);
 
     axum::serve(

@@ -1,71 +1,153 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, setContext } from 'svelte';
 	import type { Snippet } from 'svelte';
+	import { page } from '$app/state';
+	import {
+		AlertCircle,
+		AppWindow,
+		ArrowLeft,
+		LayoutDashboard,
+		Link,
+		Lock,
+		Plug,
+		ScrollText,
+		ShieldAlert,
+		Users
+	} from 'lucide-svelte';
+	import { ApiError, apiGet, currentLocation, meSchema, openLogin, type Me } from '#lib/api.ts';
 	import SiteLayout from '#lib/components/layouts/SiteLayout.svelte';
-	import { Alert, AlertDescription } from '#lib/components/ui/alert/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import { ApiError, apiGet, currentLocation, meSchema, openLogin } from '#lib/api.ts';
-	import { copy } from '#lib/copy.ts';
+	import { t } from '#lib/i18n.ts';
 
 	let { children }: { children: Snippet } = $props();
 
-	// 只做展示层放行；每条管理接口仍由服务端按 401/403 判定。
-	let state = $state<'checking' | 'ready' | 'forbidden' | 'login' | 'error'>('checking');
+	let gate = $state<'checking' | 'ready' | 'forbidden' | 'login' | 'error'>('checking');
+	let me = $state<Me | null>(null);
+
+	setContext('admin-me', () => me);
 
 	onMount(async () => {
 		try {
-			const me = await apiGet('/api/me', meSchema);
-			state = me.user.role === 'admin' ? 'ready' : 'forbidden';
+			const res = await apiGet('/api/me', meSchema);
+			me = res;
+			gate = res.user.role === 'admin' ? 'ready' : 'forbidden';
 		} catch (cause) {
-			state = cause instanceof ApiError && cause.status === 401 ? 'login' : 'error';
+			gate = cause instanceof ApiError && cause.status === 401 ? 'login' : 'error';
 		}
 	});
 
-	const sections = [
-		{ href: '/admin', label: copy.admin.nav.overview },
-		{ href: '/admin/clients', label: copy.admin.nav.clients },
-		{ href: '/admin/users', label: copy.admin.nav.users },
-		{ href: '/admin/bindings', label: copy.admin.nav.bindings },
-		{ href: '/admin/audit', label: copy.admin.nav.audit },
-		{ href: '/admin/connectors', label: copy.admin.nav.connectors }
-	];
+	const sections = $derived([
+		{ href: '/admin', label: t('admin.nav.overview'), icon: LayoutDashboard, exact: true },
+		{ href: '/admin/clients', label: t('admin.nav.clients'), icon: AppWindow, exact: false },
+		{ href: '/admin/users', label: t('admin.nav.users'), icon: Users, exact: false },
+		{ href: '/admin/bindings', label: t('admin.nav.bindings'), icon: Link, exact: false },
+		{ href: '/admin/audit', label: t('admin.nav.audit'), icon: ScrollText, exact: false },
+		{ href: '/admin/connectors', label: t('admin.nav.connectors'), icon: Plug, exact: false }
+	]);
+
+	function isActive(href: string, exact: boolean): boolean {
+		const current = page.url.pathname;
+		return exact ? current === href : current === href || current.startsWith(`${href}/`);
+	}
 </script>
 
-<SiteLayout>
-	<h1 class="text-2xl font-semibold tracking-tight">{copy.admin.title}</h1>
+<svelte:head>
+	<title>{t('admin.title')} — {t('site.brand')}</title>
+</svelte:head>
 
-	{#if state === 'checking'}
-		<p class="meta mt-4">{copy.admin.checking}</p>
-	{:else if state === 'login'}
-		<h2 class="mt-6 text-lg font-semibold">{copy.admin.loginTitle}</h2>
-		<Alert class="mt-4 rounded-md">
-			<AlertDescription>{copy.admin.loginBody}</AlertDescription>
-		</Alert>
-		<div class="auth-actions mt-4">
-			<Button type="button" onclick={() => openLogin(currentLocation())}>
-				{copy.admin.loginAction}
-			</Button>
+<SiteLayout>
+	{#if gate === 'checking'}
+		<div class="surface-card p-6">
+			<div class="flex items-center gap-3">
+				<div class="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-fg"></div>
+				<span class="text-sm text-fg-2">{t('admin.checking')}</span>
+			</div>
 		</div>
-	{:else if state === 'forbidden'}
-		<h2 class="mt-6 text-lg font-semibold">{copy.admin.forbiddenTitle}</h2>
-		<Alert variant="destructive" class="mt-4 rounded-md">
-			<AlertDescription>{copy.admin.forbiddenBody}</AlertDescription>
-		</Alert>
-	{:else if state === 'error'}
-		<Alert variant="destructive" class="mt-4 rounded-md">
-			<AlertDescription>{copy.admin.loadFailed}</AlertDescription>
-		</Alert>
-	{:else}
-		<nav class="mt-4 flex flex-wrap gap-1 border-b border-border pb-2">
-			{#each sections as section (section.href)}
-				<a
-					class="rounded-sm px-3 py-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
-					href={section.href}>{section.label}</a
+	{:else if gate === 'login'}
+		<div class="surface-card mx-auto max-w-md p-6">
+			<div class="flex h-10 w-10 items-center justify-center rounded-lg bg-surface-2 text-fg-2">
+				<Lock size={18} aria-hidden="true" />
+			</div>
+			<h1 class="mt-4 text-lg font-semibold text-fg">{t('admin.loginTitle')}</h1>
+			<p class="mt-1.5 text-sm text-fg-2">{t('admin.loginBody')}</p>
+			<div class="mt-5 flex items-center gap-2">
+				<button
+					type="button"
+					class="btn-primary compact"
+					onclick={() => openLogin(currentLocation())}
 				>
-			{/each}
-		</nav>
-		<div class="mt-6">
-			{@render children()}
+					{t('admin.loginAction')}
+				</button>
+				<a class="btn-secondary compact" href="/">{t('common.back')}</a>
+			</div>
+		</div>
+	{:else if gate === 'forbidden'}
+		<div class="surface-card mx-auto max-w-md p-6">
+			<div
+				class="flex h-10 w-10 items-center justify-center rounded-lg bg-danger/10 text-danger"
+			>
+				<ShieldAlert size={18} aria-hidden="true" />
+			</div>
+			<h1 class="mt-4 text-lg font-semibold text-fg">{t('admin.forbiddenTitle')}</h1>
+			<p class="mt-1.5 text-sm text-fg-2">{t('admin.forbiddenBody')}</p>
+			<div class="mt-5">
+				<a class="btn-secondary compact" href="/account">{t('admin.nav.backToPortal')}</a>
+			</div>
+		</div>
+	{:else if gate === 'error'}
+		<div class="banner-error" role="alert">
+			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+			<span>{t('admin.loadFailed')}</span>
+		</div>
+	{:else}
+		<div class="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
+			<aside class="w-full shrink-0 lg:sticky lg:top-20 lg:w-52">
+				<div class="mb-3 flex items-center justify-between lg:mb-4">
+					<h1 class="text-base font-semibold tracking-tight text-fg">
+						{t('admin.title')}
+					</h1>
+					<a
+						href="/account"
+						class="inline-flex items-center gap-1 text-xs font-medium text-fg-2 transition-colors hover:text-fg lg:hidden"
+					>
+						<ArrowLeft size={13} aria-hidden="true" />
+						<span>{t('admin.nav.backToPortal')}</span>
+					</a>
+				</div>
+
+				<nav class="flex flex-wrap gap-1 lg:flex-col">
+					{#each sections as section (section.href)}
+						{@const active = isActive(section.href, section.exact)}
+						{@const Icon = section.icon}
+						<a
+							href={section.href}
+							class="inline-flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors {active
+								? 'bg-hover font-medium text-fg'
+								: 'text-fg-2 hover:bg-hover/60 hover:text-fg'}"
+						>
+							<Icon
+								size={15}
+								class={active ? 'text-fg' : 'text-fg-3'}
+								aria-hidden="true"
+							/>
+							<span>{section.label}</span>
+						</a>
+					{/each}
+				</nav>
+
+				<div class="mt-4 hidden border-t border-border pt-3 lg:block">
+					<a
+						href="/account"
+						class="inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium text-fg-2 transition-colors hover:bg-hover/60 hover:text-fg"
+					>
+						<ArrowLeft size={14} aria-hidden="true" />
+						<span>{t('admin.nav.backToPortal')}</span>
+					</a>
+				</div>
+			</aside>
+
+			<div class="min-w-0 flex-1">
+				{@render children()}
+			</div>
 		</div>
 	{/if}
 </SiteLayout>

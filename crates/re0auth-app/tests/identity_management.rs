@@ -82,6 +82,8 @@ async fn attach(store: &MemoryStore, user: UserId, issuer: &str) -> IdentityId {
     let identity = Identity {
         id: IdentityId::new(),
         user_id: user,
+        provider: "test".to_string(),
+        display_label: String::new(),
         issuer: issuer.to_string(),
         subject: format!("subject-{issuer}"),
         created_at: NOW,

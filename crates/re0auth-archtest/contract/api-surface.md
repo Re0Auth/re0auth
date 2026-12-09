@@ -119,10 +119,19 @@ POST   /oauth/introspect
 POST   /oauth/revoke
 GET    /userinfo
 POST   /userinfo
+GET    /api/onboarding
+POST   /api/onboarding/complete
+POST   /api/onboarding/claim
+POST   /api/onboarding/cancel
 GET    /api/oauth/pending
 POST   /api/oauth/consent
 GET    /api/me
+PATCH  /api/me
 DELETE /api/me
+GET    /api/me/sessions
+DELETE /api/me/sessions/{id}
+GET    /api/me/activity
+GET    /api/me/catalog
 GET    /api/me/authorizations
 GET    /api/me/bindings
 DELETE /api/me/bindings
@@ -130,6 +139,7 @@ GET    /api/me/bindings/upstreams
 POST   /api/me/bindings/begin
 POST   /api/me/bindings/token
 GET    /api/me/bindings/callback
+PATCH  /api/me/bindings/{id}
 DELETE /api/me/bindings/{id}
 GET    /api/me/identities
 POST   /api/me/identities/begin
@@ -137,6 +147,8 @@ DELETE /api/me/identities/{id}
 DELETE /api/me/authorizations/{client_id}
 POST   /api/logout
 POST   /api/logout-all
+GET    /api/device/pending
+POST   /api/device/decide
 GET    /device/start
 GET    /device/qr.svg
 POST   /device/approve

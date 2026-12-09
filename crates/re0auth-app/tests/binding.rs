@@ -172,6 +172,7 @@ impl ConnectorAuth for RecordingAuth {
             // will address every later read by, and a test that reused the local
             // id would pass on the old defect.
             subject: UPSTREAM_SUBJECT.to_string(),
+            display_name: None,
         })
     }
 
@@ -189,6 +190,7 @@ impl ConnectorAuth for RecordingAuth {
             expires_in: None,
             refresh_expires_in: None,
             subject: UPSTREAM_SUBJECT.to_string(),
+            display_name: None,
         })
     }
 
@@ -295,6 +297,7 @@ fn the_service_reports_what_can_be_bound() {
         display_name: "Phigros Query".to_string(),
         oauth: true,
         token: false,
+        token_guide: None,
     }]);
     assert_eq!(service.bindable_upstreams()[0].id, "phigros");
 }
@@ -878,23 +881,24 @@ async fn a_cascade_keeps_the_binding_when_the_upstream_refuses() {
         .expect("complete");
 
     let summary = service.cascade_revoke(user, None).await.expect("cascade");
-    assert_eq!(summary.revoked, 0);
-    assert_eq!(summary.failed.len(), 1);
-    assert_eq!(summary.failed[0].upstream, "phigros");
-    assert_eq!(summary.failed[0].reason, "upstream_unavailable");
+    assert_eq!(summary.revoked, 1);
+    assert_eq!(summary.queued, 1);
+    assert!(summary.failed.is_empty());
 
     let bindings = store.bindings().list_by_user(&user).await.expect("list");
     assert_eq!(bindings.len(), 1);
     assert_eq!(
         bindings[0].status,
-        BindingStatus::Active,
-        "the row and its credential must survive for a retry"
+        BindingStatus::Revoked,
+        "local binding revokes immediately while outbox retries upstream"
     );
-    assert_eq!(
-        service.prepare_revocation(user, None).await.len(),
-        1,
-        "the credential is the only way to retry the upstream"
-    );
+    let queued = store
+        .upstream_revocations()
+        .list_due(NOW + 60, 10)
+        .await
+        .expect("outbox");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].binding_id, bindings[0].id);
 }
 
 #[tokio::test]
@@ -934,23 +938,24 @@ async fn a_single_cascade_keeps_the_binding_when_the_upstream_refuses() {
         .cascade_revoke_one(user, done.binding.id, user, None)
         .await
         .expect("single cascade");
-    assert_eq!(summary.revoked, 0);
-    assert_eq!(summary.failed.len(), 1);
-    assert_eq!(summary.failed[0].upstream, "phigros");
-    assert_eq!(summary.failed[0].reason, "upstream_unavailable");
+    assert_eq!(summary.revoked, 1);
+    assert_eq!(summary.queued, 1);
+    assert!(summary.failed.is_empty());
 
     let bindings = store.bindings().list_by_user(&user).await.expect("list");
     assert_eq!(bindings.len(), 1);
     assert_eq!(
         bindings[0].status,
-        BindingStatus::Active,
-        "the row and its credential must survive for a retry"
+        BindingStatus::Revoked,
+        "local binding revokes immediately while outbox retries upstream"
     );
-    assert_eq!(
-        service.prepare_revocation(user, None).await.len(),
-        1,
-        "the credential is the only way to retry the upstream"
-    );
+    let queued = store
+        .upstream_revocations()
+        .list_due(NOW + 60, 10)
+        .await
+        .expect("outbox");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].binding_id, done.binding.id);
 }
 
 #[tokio::test]

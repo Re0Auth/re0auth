@@ -1004,6 +1004,7 @@ fn the_binding_shapes_match_the_spas_schemas() {
             display_name: "Phigros Query".to_string(),
             oauth: true,
             token: false,
+            token_guide: None,
         }],
     })
     .expect("serialise BindableUpstreamsView");
@@ -1024,11 +1025,13 @@ fn the_binding_shapes_match_the_spas_schemas() {
 
     let summary = serde_json::to_value(re0auth_app::auth::BindingRevocationSummary {
         revoked: 2,
+        queued: 0,
         failed: vec![re0auth_app::auth::FailedRevocation {
             id: "binding".to_string(),
             upstream: "phigros".to_string(),
             reason: "upstream_unavailable",
         }],
+        promoted_default_id: None,
     })
     .expect("serialise BindingRevocationSummary");
     assert_eq!(

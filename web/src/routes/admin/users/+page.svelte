@@ -1,28 +1,36 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { Alert, AlertDescription } from '#lib/components/ui/alert/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import Modal from '#lib/components/admin/Modal.svelte';
+	import { getContext, onMount } from 'svelte';
+	import { AlertCircle, Link, ScrollText } from 'lucide-svelte';
 	import {
 		ApiError,
 		adminUserPageSchema,
 		adminUserSchema,
 		apiGet,
 		apiPatch,
-		type AdminUser
+		errorMessage,
+		type AdminUser,
+		type Me
 	} from '#lib/api.ts';
-	import { copy } from '#lib/copy.ts';
 	import { formatTime } from '#lib/admin/format.ts';
+	import CopyButton from '#lib/components/ui/CopyButton.svelte';
+	import EmptyState from '#lib/components/ui/EmptyState.svelte';
+	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
+	import { t } from '#lib/i18n.ts';
+	import { toast } from '#lib/toast.svelte.ts';
+
+	const getAdminMe = getContext<(() => Me | null) | undefined>('admin-me');
 
 	let items = $state<AdminUser[]>([]);
 	let cursor = $state<string | null>(null);
 	let loading = $state(true);
 	let loadingMore = $state(false);
 	let error = $state('');
-	let notice = $state('');
 	let busyId = $state('');
-	let banOpen = $state(false);
-	let banTarget = $state<AdminUser | null>(null);
+
+	const selfId = $derived(getAdminMe?.()?.user.id ?? null);
+	const activeAdminCount = $derived(
+		items.filter((u) => u.role === 'admin' && u.status === 'active').length
+	);
 
 	onMount(() => {
 		void load(true);
@@ -52,146 +60,182 @@
 
 	function describe(cause: unknown): string {
 		if (cause instanceof ApiError) {
-			if (cause.status === 404) return copy.admin.notConfigured;
-			if (cause.status === 403) return copy.admin.forbiddenBody;
-			return `${cause.code}: ${cause.message}`;
+			if (cause.status === 404) return t('admin.notConfigured');
+			if (cause.status === 403) return t('admin.forbiddenBody');
+			return errorMessage(cause);
 		}
-		return copy.admin.loadFailed;
+		return t('admin.loadFailed');
 	}
 
-	async function changeRole(user: AdminUser, role: string): Promise<void> {
-		if (busyId) return;
-		busyId = user.id;
-		error = '';
-		notice = '';
-		try {
-			const updated = await apiPatch(`/api/admin/users/${user.id}`, { role }, adminUserSchema);
-			items = items.map((item) => (item.id === updated.id ? updated : item));
-			notice = copy.admin.users.roleChanged;
-		} catch (cause) {
-			error = `${copy.admin.users.roleFailed}${describe(cause)}`;
-			await load(true);
-		} finally {
-			busyId = '';
-		}
+	function isLastActiveAdmin(user: AdminUser): boolean {
+		return user.role === 'admin' && user.status === 'active' && activeAdminCount <= 1;
 	}
 
-	async function setStatus(user: AdminUser, status: 'active' | 'banned'): Promise<void> {
-		if (busyId) return;
+	async function patchUser(
+		user: AdminUser,
+		body: { role?: 'user' | 'admin'; status?: 'active' | 'banned' }
+	): Promise<void> {
 		busyId = user.id;
 		error = '';
-		notice = '';
 		try {
-			const updated = await apiPatch('/api/admin/users/' + user.id, { status }, adminUserSchema);
+			const updated = await apiPatch(`/api/admin/users/${user.id}`, body, adminUserSchema);
 			items = items.map((item) => (item.id === updated.id ? updated : item));
-			notice = status === 'banned' ? copy.admin.users.banned : copy.admin.users.unbanned;
+			toast.success(t('admin.users.updated'));
 		} catch (cause) {
-			error = copy.admin.users.statusFailed + describe(cause);
-			await load(true);
+			const msg = describe(cause);
+			error = msg;
+			toast.error(msg);
 		} finally {
 			busyId = '';
-			banOpen = false;
-			banTarget = null;
 		}
 	}
 </script>
 
-<div>
-	<h2 class="text-lg font-semibold">{copy.admin.users.title}</h2>
-	<p class="mt-1 text-sm text-fg-2">{copy.admin.users.subtitle}</p>
-</div>
-
-{#if notice}
-	<Alert class="mt-4 rounded-md"><AlertDescription>{notice}</AlertDescription></Alert>
-{/if}
-{#if error}
-	<Alert variant="destructive" class="mt-4 rounded-md"><AlertDescription>{error}</AlertDescription></Alert>
-{/if}
-
-{#if loading}
-	<p class="meta mt-6">{copy.admin.loading}</p>
-{:else if items.length === 0}
-	<p class="meta mt-6">{copy.admin.empty}</p>
-{:else}
-	<div class="mt-6 overflow-x-auto rounded-md border border-border">
-		<table class="w-full text-left text-sm">
-			<thead class="border-b border-border bg-surface text-fg-2">
-				<tr>
-					<th class="px-4 py-2 font-medium">{copy.admin.users.displayName}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.users.role}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.users.status}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.users.createdAt}</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each items as user (user.id)}
-					<tr class="border-b border-border last:border-0">
-						<td class="px-4 py-3 align-top">
-							<div class="font-medium">{user.display_name}</div>
-							<div class="mt-1 break-all font-mono text-xs text-fg-3">{user.id}</div>
-						</td>
-						<td class="px-4 py-3 align-top">
-							<select
-								class="input h-9"
-								value={user.role}
-								disabled={busyId === user.id}
-								onchange={(event) => changeRole(user, event.currentTarget.value)}
-							>
-								<option value="user">{copy.admin.role.user}</option>
-								<option value="admin">{copy.admin.role.admin}</option>
-							</select>
-						</td>
-						<td class="px-4 py-3 align-top">
-							<div class="flex items-center gap-2">
-								<span class="text-xs">
-									{copy.admin.userStatus[user.status as keyof typeof copy.admin.userStatus] ?? user.status}
-								</span>
-								{#if user.status === 'banned'}
-									<Button
-										variant="outline"
-										class="h-8 px-3 text-xs"
-										type="button"
-										disabled={busyId === user.id}
-										onclick={() => setStatus(user, 'active')}
-									>
-										{copy.admin.users.unban}
-									</Button>
-								{:else}
-									<Button
-										variant="outline"
-										class="h-8 px-3 text-xs"
-										type="button"
-										disabled={busyId === user.id}
-										onclick={() => {
-											banTarget = user;
-											banOpen = true;
-										}}
-									>
-										{copy.admin.users.ban}
-									</Button>
-								{/if}
-							</div>
-						</td>
-						<td class="px-4 py-3 align-top text-xs text-fg-3">{formatTime(user.created_at)}</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+<div class="space-y-5">
+	<div>
+		<h2 class="text-xl font-semibold tracking-tight text-fg">{t('admin.users.title')}</h2>
+		<p class="mt-1 text-sm text-fg-2">{t('admin.users.subtitle')}</p>
 	</div>
-	{#if cursor}
-		<div class="auth-actions mt-4">
-			<Button variant="outline" type="button" disabled={loadingMore} onclick={() => load(false)}>
-				{copy.admin.loadMore}
-			</Button>
+
+	{#if error}
+		<div class="banner-error" role="alert">
+			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+			<span>{error}</span>
 		</div>
 	{/if}
-{/if}
 
-<Modal bind:open={banOpen} title={copy.admin.users.ban} description={copy.admin.users.banConfirm}>
-	<div class="flex justify-end gap-2">
-		<Button variant="outline" type="button" onclick={() => (banOpen = false)}>{copy.admin.cancel}</Button>
-		<Button type="button" onclick={() => banTarget && setStatus(banTarget, 'banned')}>
-			{copy.admin.confirm}
-		</Button>
-	</div>
-</Modal>
+	{#if loading}
+		<div class="space-y-3">
+			{#each [1, 2, 3] as item (item)}
+				<div class="surface-card h-16 animate-pulse bg-surface-2/40"></div>
+			{/each}
+		</div>
+	{:else if items.length === 0}
+		<EmptyState title={t('admin.users.empty')} />
+	{:else}
+		<div class="surface-card overflow-x-auto">
+			<table class="w-full border-collapse text-left text-sm">
+				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
+					<tr>
+						<th class="px-4 py-2.5">{t('admin.users.member')}</th>
+						<th class="px-4 py-2.5">{t('admin.users.role')}</th>
+						<th class="px-4 py-2.5">{t('admin.users.status')}</th>
+						<th class="px-4 py-2.5">{t('admin.users.createdAt')}</th>
+						<th class="px-4 py-2.5 text-right">{t('common.viewDetails')}</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-border/70">
+					{#each items as user (user.id)}
+						{@const isSelf = selfId === user.id}
+						{@const guardLastAdmin = isLastActiveAdmin(user)}
+						{@const cannotDemoteOrBan = isSelf || guardLastAdmin}
+						<tr class="transition-colors hover:bg-hover/40">
+							<td class="px-4 py-3">
+								<div class="flex items-center gap-2">
+									<span class="font-medium text-fg">{user.display_name}</span>
+									{#if isSelf}
+										<span
+											class="rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent"
+										>
+											{t('admin.users.selfBadge')}
+										</span>
+									{/if}
+								</div>
+								<div class="mt-1 flex items-center gap-1.5 font-mono text-xs text-fg-3">
+									<span>{user.id}</span>
+									<CopyButton value={user.id} />
+								</div>
+							</td>
+
+							<td class="px-4 py-3">
+								<StatusBadge status={user.role} />
+							</td>
+
+							<td class="px-4 py-3">
+								<StatusBadge status={user.status} />
+							</td>
+
+							<td class="px-4 py-3 text-xs text-fg-2">
+								{formatTime(user.created_at)}
+							</td>
+
+							<td class="px-4 py-3">
+								<div class="flex flex-wrap items-center justify-end gap-1.5">
+									<a
+										class="btn-secondary compact"
+										href={`/admin/bindings?user=${encodeURIComponent(user.id)}`}
+									>
+										<Link size={12} aria-hidden="true" />
+										<span>{t('admin.users.viewBindings')}</span>
+									</a>
+									<a
+										class="btn-secondary compact"
+										href={`/admin/audit?actor=${encodeURIComponent(user.id)}`}
+									>
+										<ScrollText size={12} aria-hidden="true" />
+										<span>{t('admin.users.viewAudit')}</span>
+									</a>
+
+									{#if user.role === 'admin'}
+										<button
+											type="button"
+											class="btn-secondary compact"
+											disabled={busyId === user.id || cannotDemoteOrBan}
+											title={guardLastAdmin ? t('admin.users.lastAdminGuard') : undefined}
+											onclick={() => patchUser(user, { role: 'user' })}
+										>
+											{t('admin.users.demote')}
+										</button>
+									{:else}
+										<button
+											type="button"
+											class="btn-secondary compact"
+											disabled={busyId === user.id}
+											onclick={() => patchUser(user, { role: 'admin' })}
+										>
+											{t('admin.users.promote')}
+										</button>
+									{/if}
+
+									{#if user.status === 'banned'}
+										<button
+											type="button"
+											class="btn-secondary compact"
+											disabled={busyId === user.id}
+											onclick={() => patchUser(user, { status: 'active' })}
+										>
+											{t('admin.users.unban')}
+										</button>
+									{:else}
+										<button
+											type="button"
+											class="btn-danger compact"
+											disabled={busyId === user.id || cannotDemoteOrBan}
+											title={guardLastAdmin ? t('admin.users.lastAdminGuard') : undefined}
+											onclick={() => patchUser(user, { status: 'banned' })}
+										>
+											{t('admin.users.ban')}
+										</button>
+									{/if}
+								</div>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		{#if cursor}
+			<div class="flex justify-center">
+				<button
+					type="button"
+					class="btn-secondary compact"
+					disabled={loadingMore}
+					onclick={() => load(false)}
+				>
+					{loadingMore ? t('common.loading') : t('common.loadMore')}
+				</button>
+			</div>
+		{/if}
+	{/if}
+</div>

@@ -226,6 +226,9 @@ pub struct ConnectorTokenConfig {
     /// Optional: where the upstream invalidates the token on unbind.
     #[serde(default)]
     pub revocation_endpoint: Option<String>,
+    /// Optional operator-authored guide for obtaining a token.
+    #[serde(default)]
+    pub guide: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

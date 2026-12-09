@@ -7,8 +7,8 @@
 use re0auth_api::ports::{
     AccessTokenRepo, ApprovalTicketRepo, AuditRepo, AuthCodeRepo, BindingRepo, ClientRepo,
     ConnectorRepo, ConsentRepo, DeviceAttemptRepo, DeviceCodeRepo, LoginTransactionRepo,
-    PendingAuthorizationRepo, PendingBindingRepo, RefreshTokenRepo, RepoResult, SessionRepo,
-    SigningKeyRepo, Storage, UserRepo,
+    PendingAuthorizationRepo, PendingBindingRepo, PendingIdentityRepo, RefreshTokenRepo,
+    RepoResult, SessionRepo, SigningKeyRepo, Storage, UpstreamRevocationOutboxRepo, UserRepo,
 };
 
 use super::{SqliteStore, db_error};
@@ -76,6 +76,14 @@ impl Storage for SqliteStore {
     }
 
     fn pending_bindings(&self) -> &dyn PendingBindingRepo {
+        self
+    }
+
+    fn pending_identities(&self) -> &dyn PendingIdentityRepo {
+        self
+    }
+
+    fn upstream_revocations(&self) -> &dyn UpstreamRevocationOutboxRepo {
         self
     }
 

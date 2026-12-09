@@ -8,6 +8,8 @@ use async_trait::async_trait;
 
 use crate::audit::{AccessTelemetry, AuditAction, AuditRecord, AuditTier, SecurityFact};
 
+mod onboarding;
+mod outbox;
 mod signing_keys;
 use crate::connector::ResourceSpec;
 use crate::oauth::ConsentVersion;
@@ -16,6 +18,8 @@ use crate::{
     AuditId, AuthCodeId, BindingId, ClientId, ConnectorId, ConsentId, DeviceCodeId, FamilyId,
     IdentityId, PendingAuthorizationId, RefreshTokenId, SessionId, Unix, UserId,
 };
+pub use onboarding::{PendingIdentity, PendingIdentityRepo};
+pub use outbox::{PendingUpstreamRevocation, UpstreamRevocationOutboxRepo};
 pub use signing_keys::SigningKeyRepo;
 
 /// INV-NOLOG-01: what a secret-bearing field prints instead of its value.
@@ -85,6 +89,9 @@ pub enum ClientStatus {
 pub struct Client {
     pub id: ClientId,
     pub name: String,
+    pub description: String,
+    pub homepage_url: String,
+    pub logo_url: String,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
     pub raw_access: bool,
@@ -143,6 +150,8 @@ pub struct User {
 pub struct Identity {
     pub id: IdentityId,
     pub user_id: UserId,
+    pub provider: String,
+    pub display_label: String,
     pub issuer: String,
     pub subject: String,
     pub created_at: Unix,
@@ -155,6 +164,8 @@ pub struct Session {
     pub id_hash: Vec<u8>,
     pub user_id: UserId,
     pub csrf_hash: Vec<u8>,
+    pub user_agent: String,
+    pub ip_prefix: String,
     pub created_at: Unix,
     pub last_seen_at: Unix,
     pub idle_expires_at: Unix,
@@ -168,6 +179,8 @@ impl std::fmt::Debug for Session {
             .field("id_hash", &REDACTED)
             .field("user_id", &self.user_id)
             .field("csrf_hash", &REDACTED)
+            .field("user_agent", &self.user_agent)
+            .field("ip_prefix", &self.ip_prefix)
             .field("created_at", &self.created_at)
             .field("last_seen_at", &self.last_seen_at)
             .field("idle_expires_at", &self.idle_expires_at)
@@ -563,6 +576,9 @@ pub struct Binding {
     pub user_id: UserId,
     pub upstream_id: String,
     pub upstream_user_id: String,
+    pub upstream_display_name: String,
+    pub account_label: String,
+    pub is_default: bool,
     pub status: BindingStatus,
     pub created_at: Unix,
     pub updated_at: Unix,
@@ -642,13 +658,22 @@ pub trait UserRepo: Send + Sync {
     ) -> RepoResult<()>;
     /// How many admins exist, for the "cannot demote the last admin" guard.
     async fn count_admins(&self) -> RepoResult<u64>;
+    /// Updates the user's display name.
+    async fn update_display_name(
+        &self,
+        id: &UserId,
+        display_name: &str,
+        now: Unix,
+    ) -> RepoResult<User>;
 }
 #[async_trait]
 pub trait SessionRepo: Send + Sync {
     async fn create(&self, session: &Session) -> RepoResult<()>;
     async fn find_active(&self, id_hash: &[u8], now: Unix) -> RepoResult<Option<Session>>;
+    async fn list_active_by_user(&self, user: &UserId, now: Unix) -> RepoResult<Vec<Session>>;
     async fn touch(&self, id_hash: &[u8], now: Unix, idle_expires_at: Unix) -> RepoResult<()>;
     async fn revoke(&self, id_hash: &[u8], now: Unix) -> RepoResult<()>;
+    async fn revoke_by_id(&self, user: &UserId, id: &SessionId, now: Unix) -> RepoResult<bool>;
     async fn revoke_all(&self, user: &UserId, now: Unix) -> RepoResult<u64>;
     async fn purge_expired(&self, before: Unix) -> RepoResult<u64>;
 }
@@ -1018,6 +1043,10 @@ pub struct MissingBinding {
     /// The connector's configured name, spelled as `bindings.upstream_id` spells
     /// it, so the portal can send the user into the flow that fixes it.
     pub upstream_id: String,
+    pub display_name: String,
+    pub oauth: bool,
+    pub token: bool,
+    pub token_guide: Option<String>,
     /// The requested scopes that need it.
     pub scopes: Vec<String>,
 }
@@ -1086,6 +1115,12 @@ pub trait BindingRepo: Send + Sync {
     ) -> RepoResult<Binding>;
     async fn revocation_generation(&self, user: &UserId, upstream: &str) -> RepoResult<u64>;
     async fn find(&self, user: &UserId, upstream: &str) -> RepoResult<Option<Binding>>;
+    async fn find_by_upstream_user(
+        &self,
+        user: &UserId,
+        upstream: &str,
+        upstream_user_id: &str,
+    ) -> RepoResult<Option<Binding>>;
     /// Looks one binding up by id, across users.
     ///
     /// The admin surface addresses bindings by id and holds no user, and reading
@@ -1093,6 +1128,14 @@ pub trait BindingRepo: Send + Sync {
     /// an admin revoke could not tell the upstream that the credential is gone.
     async fn get(&self, id: &BindingId) -> RepoResult<Option<Binding>>;
     async fn list_by_user(&self, user: &UserId) -> RepoResult<Vec<Binding>>;
+    async fn update_meta(
+        &self,
+        user: &UserId,
+        id: &BindingId,
+        account_label: Option<&str>,
+        set_default: bool,
+        now: Unix,
+    ) -> RepoResult<Binding>;
     async fn mark_needs_reauth(
         &self,
         id: &BindingId,
@@ -1101,6 +1144,13 @@ pub trait BindingRepo: Send + Sync {
         now: Unix,
     ) -> RepoResult<()>;
     async fn revoke(&self, id: &BindingId, fact: &SecurityFact, now: Unix) -> RepoResult<()>;
+    async fn revoke_with_outbox(
+        &self,
+        id: &BindingId,
+        outbox: Option<&PendingUpstreamRevocation>,
+        fact: &SecurityFact,
+        now: Unix,
+    ) -> RepoResult<Option<BindingId>>;
 
     /// Revokes every non-revoked binding owned by `user` in one transaction,
     /// deleting their sub-credentials, and returns how many rows moved.
@@ -1111,6 +1161,13 @@ pub trait BindingRepo: Send + Sync {
     /// rather than failing, so a retry after an uncertain response is safe.
     /// `fact` is recorded only when something changed.
     async fn revoke_all(&self, user: &UserId, fact: &SecurityFact, now: Unix) -> RepoResult<u64>;
+    async fn revoke_all_with_outbox(
+        &self,
+        user: &UserId,
+        outbox: &[PendingUpstreamRevocation],
+        fact: &SecurityFact,
+        now: Unix,
+    ) -> RepoResult<u64>;
 
     /// Stores only ciphertext; the key never enters this port.
     async fn store_sub_credential(
@@ -1318,6 +1375,8 @@ pub trait Storage: Send + Sync {
     fn device_attempts(&self) -> &dyn DeviceAttemptRepo;
     fn login_transactions(&self) -> &dyn LoginTransactionRepo;
     fn pending_bindings(&self) -> &dyn PendingBindingRepo;
+    fn pending_identities(&self) -> &dyn PendingIdentityRepo;
+    fn upstream_revocations(&self) -> &dyn UpstreamRevocationOutboxRepo;
     fn approval_tickets(&self) -> &dyn ApprovalTicketRepo;
     fn consents(&self) -> &dyn ConsentRepo;
     fn pending_authorizations(&self) -> &dyn PendingAuthorizationRepo;

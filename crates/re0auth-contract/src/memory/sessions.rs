@@ -31,6 +31,28 @@ impl SessionRepo for MemoryStore {
         Ok(active.then(|| session.clone()))
     }
 
+    async fn list_active_by_user(&self, user: &UserId, now: Unix) -> RepoResult<Vec<Session>> {
+        let inner = self.lock();
+        let mut sessions: Vec<Session> = inner
+            .sessions
+            .values()
+            .filter(|session| {
+                session.user_id == *user
+                    && session.revoked_at.is_none()
+                    && now < session.idle_expires_at
+                    && now < session.absolute_expires_at
+            })
+            .cloned()
+            .collect();
+        sessions.sort_by(|left, right| {
+            right
+                .last_seen_at
+                .cmp(&left.last_seen_at)
+                .then_with(|| right.id.0.cmp(&left.id.0))
+        });
+        Ok(sessions)
+    }
+
     async fn touch(&self, id_hash: &[u8], now: Unix, idle_expires_at: Unix) -> RepoResult<()> {
         let mut inner = self.lock();
         let Some(session) = inner.sessions.get_mut(id_hash) else {
@@ -54,6 +76,17 @@ impl SessionRepo for MemoryStore {
         };
         session.revoked_at = Some(now);
         Ok(())
+    }
+
+    async fn revoke_by_id(&self, user: &UserId, id: &SessionId, now: Unix) -> RepoResult<bool> {
+        let mut inner = self.lock();
+        for session in inner.sessions.values_mut() {
+            if session.user_id == *user && session.id == *id && session.revoked_at.is_none() {
+                session.revoked_at = Some(now);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn revoke_all(&self, user: &UserId, now: Unix) -> RepoResult<u64> {

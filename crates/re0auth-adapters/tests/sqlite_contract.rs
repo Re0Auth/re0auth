@@ -33,6 +33,9 @@ async fn sub_credentials_are_stored_sealed_and_removed_on_revoke() {
         user_id: user.id,
         upstream_id: "phihub".to_string(),
         upstream_user_id: "player-1".to_string(),
+        upstream_display_name: String::new(),
+        account_label: String::new(),
+        is_default: true,
         status: BindingStatus::Active,
         created_at: 1_000,
         updated_at: 1_000,
@@ -202,6 +205,9 @@ async fn concurrent_binding_upserts_converge_on_one_row() {
                 user_id,
                 upstream_id: "phigros".to_string(),
                 upstream_user_id: format!("player-{n}"),
+                upstream_display_name: String::new(),
+                account_label: String::new(),
+                is_default: false,
                 status: BindingStatus::Active,
                 created_at: 1_000,
                 updated_at: 1_000 + n,
@@ -230,16 +236,16 @@ async fn concurrent_binding_upserts_converge_on_one_row() {
         .expect("list bindings");
     assert_eq!(
         listed.len(),
+        16 - failures,
+        "16 concurrent multi-account upserts must preserve every winner without corruption"
+    );
+    assert_eq!(
+        listed.iter().filter(|b| b.is_default).count(),
         1,
-        "16 concurrent upserts must leave exactly one binding, not {} (conflicts: {failures})",
-        listed.len()
+        "exactly one binding per upstream may be default"
     );
     assert_eq!(listed[0].upstream_id, "phigros");
     assert_eq!(listed[0].status, BindingStatus::Active);
-    assert!(
-        listed[0].upstream_user_id.starts_with("player-"),
-        "the surviving row must carry one of the racing subjects"
-    );
 
     store.users().delete(&user.id).await.expect("cleanup");
     drop(store);

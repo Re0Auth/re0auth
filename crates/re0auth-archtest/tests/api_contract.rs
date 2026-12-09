@@ -127,11 +127,18 @@ fn pending_consent_matches_the_spa_schema() {
         request_id: "request".to_string(),
         client_id: "client".to_string(),
         client_name: "Bot".to_string(),
+        client_description: String::new(),
+        client_homepage_url: String::new(),
+        client_logo_url: String::new(),
         redirect_uri: "https://bot.example/cb".to_string(),
         scopes: vec!["openid".to_string()],
         expires_at: 1_000,
         missing_bindings: vec![MissingBinding {
             upstream_id: "phigros".to_string(),
+            display_name: "Phigros".to_string(),
+            oauth: true,
+            token: false,
+            token_guide: None,
             scopes: vec!["phigros.stats.read".to_string()],
         }],
     };
@@ -179,6 +186,10 @@ fn binding_matches_the_spa_schema() {
     let view = BindingView {
         id: "binding".to_string(),
         connector: "phigros".to_string(),
+        upstream_user_id: "player-1".to_string(),
+        upstream_display_name: "PlayerOne".to_string(),
+        account_label: "Main".to_string(),
+        is_default: true,
         status: "active",
         created_at: 1_000,
         updated_at: 2_000,
@@ -235,6 +246,9 @@ fn admin_client_matches_the_spa_schema() {
     let view = AdminClientView {
         id: "client".to_string(),
         name: "Bot".to_string(),
+        description: String::new(),
+        homepage_url: String::new(),
+        logo_url: String::new(),
         redirect_uris: vec!["https://bot.example/cb".to_string()],
         allowed_scopes: vec!["openid".to_string()],
         raw_access: false,
@@ -368,6 +382,83 @@ fn one_time_secrets_match_the_spa_schema() {
         &serde_json::to_value(&RotatedSecretView {
             id: "client".to_string(),
             secret: "secret".to_string(),
+        })
+        .expect("serialise"),
+    );
+}
+
+#[test]
+fn portal_views_match_the_spa_schemas() {
+    use re0auth_api::ports::MissingBinding;
+    use re0auth_app::account_portal::{ActivityItemView, PendingDeviceView, SessionView};
+    use re0auth_app::auth::BindingRevocationSummary;
+    use re0auth_app::onboarding::OnboardingView;
+
+    assert_matches(
+        "onboardingSchema",
+        &serde_json::to_value(&OnboardingView {
+            provider: "github".to_string(),
+            display_name: "Alice".to_string(),
+            return_to: "/account".to_string(),
+            expires_at: 2_000,
+        })
+        .expect("serialise"),
+    );
+    assert_matches(
+        "sessionItemSchema",
+        &serde_json::to_value(&SessionView {
+            id: "sess-1".to_string(),
+            current: true,
+            user_agent: "Mozilla/5.0".to_string(),
+            ip_prefix: "203.0.113.0/24".to_string(),
+            created_at: 1_000,
+            last_seen_at: 1_500,
+            expires_at: 5_000,
+        })
+        .expect("serialise"),
+    );
+    assert_matches(
+        "activityItemSchema",
+        &serde_json::to_value(&ActivityItemView {
+            id: "audit-1".to_string(),
+            action: "binding_created",
+            occurred_at: 1_000,
+            target: "binding:1".to_string(),
+            client_id: None,
+            outcome: "success",
+            detail: String::new(),
+        })
+        .expect("serialise"),
+    );
+    assert_matches(
+        "pendingDeviceSchema",
+        &serde_json::to_value(&PendingDeviceView {
+            user_code: "ABCD-EFGH".to_string(),
+            client_id: "client".to_string(),
+            client_name: "CLI".to_string(),
+            client_description: String::new(),
+            client_homepage_url: String::new(),
+            client_logo_url: String::new(),
+            scopes: vec!["openid".to_string()],
+            missing_bindings: vec![MissingBinding {
+                upstream_id: "phigros".to_string(),
+                display_name: "Phigros".to_string(),
+                oauth: true,
+                token: true,
+                token_guide: Some("guide".to_string()),
+                scopes: vec!["phigros.stats.read".to_string()],
+            }],
+            expires_at: 2_000,
+        })
+        .expect("serialise"),
+    );
+    assert_matches(
+        "bindingRevocationSchema",
+        &serde_json::to_value(&BindingRevocationSummary {
+            revoked: 1,
+            queued: 0,
+            failed: Vec::new(),
+            promoted_default_id: None,
         })
         .expect("serialise"),
     );

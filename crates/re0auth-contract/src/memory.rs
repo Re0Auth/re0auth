@@ -19,9 +19,10 @@ use re0auth_api::ports::{
     ConnectorRecord, ConnectorRepo, Consent, ConsentRepo, ConsumeAuthCode, DeviceAttemptRepo,
     DeviceCode, DeviceCodeRepo, DeviceCodeState, Identity, LoginTransaction, LoginTransactionRepo,
     PendingAuthorization, PendingAuthorizationRepo, PendingBinding, PendingBindingRepo,
-    RefreshToken, RefreshTokenRepo, RepoError, RepoResult, RotateOutcome, RotateRefreshToken,
-    Session, SessionRepo, SigningKeyRecord, SigningKeyRepo, Storage, User, UserRepo, UserRole,
-    UserStatus,
+    PendingIdentity, PendingIdentityRepo, PendingUpstreamRevocation, RefreshToken,
+    RefreshTokenRepo, RepoError, RepoResult, RotateOutcome, RotateRefreshToken, Session,
+    SessionRepo, SigningKeyRecord, SigningKeyRepo, Storage, UpstreamRevocationOutboxRepo, User,
+    UserRepo, UserRole, UserStatus,
 };
 use re0auth_api::secret::SealedSecret;
 use re0auth_api::{
@@ -33,6 +34,8 @@ mod audit;
 mod bindings;
 mod clients;
 mod device_codes;
+mod outbox;
+mod pending_identities;
 mod sessions;
 
 #[derive(Default)]
@@ -47,6 +50,8 @@ struct Inner {
     sub_credentials: HashMap<BindingId, SealedSecret>,
     login_transactions: HashMap<Vec<u8>, LoginTransaction>,
     pending_bindings: HashMap<Vec<u8>, PendingBinding>,
+    pending_identities: HashMap<Vec<u8>, PendingIdentity>,
+    upstream_revocations: HashMap<String, PendingUpstreamRevocation>,
     approval_tickets: HashMap<String, ApprovalTicket>,
     consents: HashMap<(UserId, ClientId), Consent>,
     pending_authorizations: HashMap<PendingAuthorizationId, PendingAuthorization>,
@@ -238,6 +243,20 @@ impl UserRepo for MemoryStore {
             .values()
             .filter(|user| user.role == UserRole::Admin && user.status == UserStatus::Active)
             .count() as u64)
+    }
+    async fn update_display_name(
+        &self,
+        id: &UserId,
+        display_name: &str,
+        now: Unix,
+    ) -> RepoResult<User> {
+        let mut inner = self.lock();
+        let Some(user) = inner.users.get_mut(id) else {
+            return Err(RepoError::NotFound);
+        };
+        user.display_name = display_name.to_string();
+        user.updated_at = now;
+        Ok(user.clone())
     }
     async fn create(&self, user: &User) -> RepoResult<()> {
         let mut inner = self.lock();
@@ -1122,6 +1141,14 @@ impl Storage for MemoryStore {
     }
 
     fn pending_bindings(&self) -> &dyn PendingBindingRepo {
+        self
+    }
+
+    fn pending_identities(&self) -> &dyn PendingIdentityRepo {
+        self
+    }
+
+    fn upstream_revocations(&self) -> &dyn UpstreamRevocationOutboxRepo {
         self
     }
 

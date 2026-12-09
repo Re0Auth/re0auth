@@ -45,6 +45,9 @@ pub struct CreatedClient {
 /// sites unreadable and easy to transpose, so the fields are named.
 pub struct NewClient<'a> {
     pub name: &'a str,
+    pub description: &'a str,
+    pub homepage_url: &'a str,
+    pub logo_url: &'a str,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
     pub raw_access: bool,
@@ -77,6 +80,9 @@ pub async fn create_client(
     let client = Client {
         id: ClientId::new(),
         name: new.name.to_string(),
+        description: new.description.to_string(),
+        homepage_url: new.homepage_url.to_string(),
+        logo_url: new.logo_url.to_string(),
         redirect_uris: new.redirect_uris,
         allowed_scopes: new.allowed_scopes,
         raw_access: new.raw_access,

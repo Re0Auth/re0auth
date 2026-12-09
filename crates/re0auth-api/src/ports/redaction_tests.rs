@@ -45,6 +45,8 @@ fn session_hides_its_hashes() {
         id_hash: canary_bytes(),
         user_id: UserId::new(),
         csrf_hash: canary_bytes(),
+        user_agent: "Chrome / Windows".to_string(),
+        ip_prefix: "127.0.0.x".to_string(),
         created_at: 1,
         last_seen_at: 2,
         idle_expires_at: 3,
@@ -214,4 +216,43 @@ fn consume_auth_code_hides_its_hash() {
         family_id: FamilyId::new(),
     };
     assert_redacted(&format!("{request:?}"), &canary_string());
+}
+
+#[test]
+fn pending_identity_hides_ticket_and_subject() {
+    let pending = PendingIdentity {
+        ticket_hash: canary_bytes(),
+        provider: "github".to_string(),
+        issuer: "https://github.com".to_string(),
+        subject: canary_string(),
+        display_name: "Alice".to_string(),
+        return_to: "/account".to_string(),
+        created_at: 1,
+        expires_at: 2,
+        consumed_at: None,
+    };
+    assert_redacted(&format!("{pending:?}"), &canary_string());
+}
+
+#[test]
+fn pending_upstream_revocation_hides_sealed_secret() {
+    let entry = PendingUpstreamRevocation {
+        id: "rev-1".to_string(),
+        binding_id: BindingId::new(),
+        upstream_id: "phihub".to_string(),
+        sealed: SealedSecret::new(
+            1,
+            vec![0; 12],
+            canary_bytes(),
+            vec![0; 12],
+            canary_bytes(),
+        )
+        .expect("sealed"),
+        attempts: 0,
+        next_retry_at: 100,
+        last_error: None,
+        created_at: 1,
+        updated_at: 1,
+    };
+    assert_redacted(&format!("{entry:?}"), &canary_string());
 }

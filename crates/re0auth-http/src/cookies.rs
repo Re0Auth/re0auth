@@ -69,6 +69,10 @@ const LOGIN_INTENT_TTL_SECS: i64 = 600;
 const LOGIN_INTENT_COOKIE: &str = "re0auth_login";
 const LOGIN_INTENT_COOKIE_HOST: &str = "__Host-re0auth_login";
 
+const ONBOARDING_TTL_SECS: i64 = 600;
+const ONBOARDING_COOKIE: &str = "re0auth_onboarding";
+const ONBOARDING_COOKIE_HOST: &str = "__Host-re0auth_onboarding";
+
 const SESSION_COOKIE: &str = "re0auth_session";
 const SESSION_COOKIE_HOST: &str = "__Host-re0auth_session";
 const CSRF_COOKIE: &str = "re0auth_csrf";
@@ -118,6 +122,35 @@ pub(crate) fn login_intent_cookie(secure: bool, state: &str) -> Cookie<'static> 
 /// INV-LOGIN-05: the callback must present the state this browser was issued.
 pub(crate) fn login_intent_from(headers: &HeaderMap, secure: bool) -> Option<String> {
     cookie_value(headers, login_intent_name(secure))
+}
+
+fn onboarding_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        ONBOARDING_COOKIE_HOST
+    } else {
+        ONBOARDING_COOKIE
+    }
+}
+
+pub(crate) fn onboarding_cookie(secure: bool, ticket: &str) -> Cookie<'static> {
+    session_set_cookie(
+        onboarding_cookie_name(secure),
+        ticket,
+        ONBOARDING_TTL_SECS,
+        secure,
+        true,
+    )
+}
+
+pub(crate) fn onboarding_ticket_from(headers: &HeaderMap, secure: bool) -> Option<String> {
+    cookie_value(headers, onboarding_cookie_name(secure))
+}
+
+pub(crate) fn clear_onboarding_cookie(response: &mut Response, secure: bool) {
+    append_set_cookie(
+        response,
+        session_set_cookie(onboarding_cookie_name(secure), "", 0, secure, true),
+    );
 }
 
 /// Builds a session-family cookie.

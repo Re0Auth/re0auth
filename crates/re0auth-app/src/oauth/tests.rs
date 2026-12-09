@@ -6,10 +6,18 @@ use re0auth_api::ports::MissingBinding;
 fn missing_bindings_shape_matches_the_port() {
     let port = MissingBinding {
         upstream_id: "phihub".to_string(),
+        display_name: "Phihub".to_string(),
+        oauth: true,
+        token: false,
+        token_guide: Some("Open settings".to_string()),
         scopes: vec!["save_info".to_string()],
     };
     let shape = super::MissingBindingShape {
         upstream_id: port.upstream_id.clone(),
+        display_name: port.display_name.clone(),
+        oauth: port.oauth,
+        token: port.token,
+        token_guide: port.token_guide.clone(),
         scopes: port.scopes.clone(),
     };
     assert_eq!(

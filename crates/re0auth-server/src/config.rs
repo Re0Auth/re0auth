@@ -6,7 +6,7 @@ use figment::providers::{Env, Format, Toml};
 use re0auth_adapters::storage::{DatabaseOptions, SqliteSynchronous};
 use serde::Deserialize;
 
-pub use connector::{ConnectorConfig, ConnectorOAuthConfig};
+pub use connector::{ConnectorConfig, ConnectorOAuthConfig, ConnectorTokenConfig};
 use connector::{validate_connector_oauth, validate_connector_token};
 
 #[derive(Debug, Deserialize)]

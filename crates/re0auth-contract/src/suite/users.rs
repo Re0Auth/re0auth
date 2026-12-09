@@ -28,6 +28,8 @@ pub async fn user_contract<S: Storage>(store: &S) {
     let identity = Identity {
         id: IdentityId::new(),
         user_id: user.id,
+        provider: "oidc".to_string(),
+        display_label: "Alice".to_string(),
         issuer: "https://idp.example".to_string(),
         subject: "subject-1".to_string(),
         created_at: now,
@@ -87,6 +89,8 @@ pub async fn user_contract<S: Storage>(store: &S) {
     let second = Identity {
         id: IdentityId::new(),
         user_id: user.id,
+        provider: "github".to_string(),
+        display_label: "alice-gh".to_string(),
         issuer: "https://other.example".to_string(),
         subject: "subject-2".to_string(),
         created_at: now + 10,
@@ -108,6 +112,14 @@ pub async fn user_contract<S: Storage>(store: &S) {
         vec![identity.clone(), second.clone()],
         "identities come back oldest first"
     );
+
+    let renamed = store
+        .users()
+        .update_display_name(&user.id, "Renamed Alice", now + 50)
+        .await
+        .expect("update display name");
+    assert_eq!(renamed.display_name, "Renamed Alice");
+    assert_eq!(renamed.updated_at, now + 50);
 
     let detached = store
         .users()

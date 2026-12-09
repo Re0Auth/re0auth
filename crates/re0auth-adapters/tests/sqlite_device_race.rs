@@ -29,6 +29,9 @@ async fn concurrent_device_polls_consume_once() {
     let client = Client {
         id: ClientId::new(),
         name: "device-race-client".to_string(),
+        description: String::new(),
+        homepage_url: String::new(),
+        logo_url: String::new(),
         redirect_uris: vec!["https://client.example/callback".to_string()],
         allowed_scopes: vec!["openid".to_string()],
         raw_access: false,

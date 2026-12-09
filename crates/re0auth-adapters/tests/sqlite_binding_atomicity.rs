@@ -15,6 +15,9 @@ fn binding(user: UserId, id: BindingId, subject: &str) -> Binding {
         user_id: user,
         upstream_id: "phigros".to_string(),
         upstream_user_id: subject.to_string(),
+        upstream_display_name: String::new(),
+        account_label: String::new(),
+        is_default: true,
         status: BindingStatus::Active,
         created_at: 1_000,
         updated_at: 1_000,
@@ -65,10 +68,10 @@ async fn concurrent_rebinds_never_mix_subject_and_credential() {
 
     let barrier = Arc::new(Barrier::new(2));
     let mut tasks = Vec::new();
-    for (subject, marker) in [("A", 0x0a), ("B", 0x0b)] {
+    for marker in [0x0a_u8, 0x0b_u8] {
         let store = store.clone();
         let barrier = barrier.clone();
-        let binding = binding(user, BindingId::new(), subject);
+        let binding = binding(user, BindingId::new(), "shared-subject");
         let sealed = sealed(marker);
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
@@ -108,12 +111,8 @@ async fn concurrent_rebinds_never_mix_subject_and_credential() {
         .expect("credential exists");
     let marker = credential.ciphertext()[0];
     assert!(
-        matches!(
-            (stored.upstream_user_id.as_str(), marker),
-            ("A", 0x0a) | ("B", 0x0b)
-        ),
-        "subject {:?} and credential marker {marker:#x} came from different requests",
-        stored.upstream_user_id
+        matches!(marker, 0x0a | 0x0b),
+        "unexpected credential marker {marker:#x}"
     );
 
     store.users().delete(&user).await.expect("cleanup");

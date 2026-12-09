@@ -3,8 +3,9 @@
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 
+use axum::Json;
 use axum::extract::{ConnectInfo, Form, Query, State};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use qrcodegen::{QrCode, QrCodeEcc};
 use re0auth_api::ports::ApprovalDecision;
@@ -13,12 +14,13 @@ use serde::Deserialize;
 use url::form_urlencoded;
 
 use crate::AppState;
+use crate::authz::SessionPrincipal;
 use crate::cookies::{append_set_cookie, login_intent_cookie};
 use crate::copy;
 use crate::error::{ApiError, Shape};
 use crate::pages::{HtmlFailure, auth_error_html, device_error_page, device_result_page};
 use crate::rate::charge_unauthenticated;
-use crate::request_id;
+use crate::{auth_error, invalid_request, no_store, request_id, require_csrf};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DevicePageQuery {
@@ -288,4 +290,91 @@ async fn decide_device(
         decision,
         ApprovalDecision::Approve
     )))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PendingDeviceQuery {
+    user_code: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DeviceDecisionKind {
+    Approve,
+    Deny,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub(crate) struct DeviceDecideBody {
+    user_code: String,
+    decision: DeviceDecisionKind,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/device/pending",
+    tag = "device",
+    security(("session" = [])),
+    params(("user_code" = String, Query, description = "User code shown on the device.")),
+    responses(
+        (status = 200, body = re0auth_app::account_portal::PendingDeviceView),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn device_pending(
+    State(state): State<AppState>,
+    Query(query): Query<PendingDeviceQuery>,
+    SessionPrincipal(context): SessionPrincipal,
+) -> Result<Response, ApiError> {
+    if query.user_code.trim().is_empty() {
+        return Err(invalid_request("user_code is required", Shape::Problem));
+    }
+    let view = state
+        .auth
+        .pending_device(
+            context.user.id,
+            &query.user_code,
+            state.oauth.binding_hints(),
+        )
+        .await
+        .map_err(auth_error)?;
+    Ok(no_store(Json(view).into_response()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/device/decide",
+    tag = "device",
+    security(("session" = [])),
+    params(("X-CSRF-Token" = String, Header, description = "CSRF token from GET /api/me.")),
+    request_body = DeviceDecideBody,
+    responses(
+        (status = 204),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn device_decide(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    SessionPrincipal(context): SessionPrincipal,
+    Json(body): Json<DeviceDecideBody>,
+) -> Result<Response, ApiError> {
+    require_csrf(&state, &context, &headers)?;
+    let decision = match body.decision {
+        DeviceDecisionKind::Approve => ApprovalDecision::Approve,
+        DeviceDecisionKind::Deny => ApprovalDecision::Deny,
+    };
+    state
+        .auth
+        .decide_device_by_session(
+            context.user.id,
+            &body.user_code,
+            decision,
+            request_id::of(&headers),
+        )
+        .await
+        .map_err(auth_error)?;
+    Ok(no_store(StatusCode::NO_CONTENT.into_response()))
 }

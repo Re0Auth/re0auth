@@ -336,20 +336,39 @@ test.afterAll(async () => {
 
 test.describe.configure({ mode: 'serial' });
 
-test('login page reaches account without Node runtime', async ({ browser }) => {
+test('login page onboards first-time user to account and supports bilingual toggle', async ({
+	browser
+}) => {
 	const context = await browser.newContext();
+	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
+
 	await page.goto('/login?return_to=/account');
 	await expect(page.getByRole('heading', { name: '登录 Re0Auth' })).toBeVisible();
-	await page.getByRole('button', { name: /继续登录/ }).click();
+	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
+
+	// First login for an unknown IdP subject parks a pending identity and routes to /onboarding.
+	await expect(page).toHaveURL(/\/onboarding/);
+	await expect(page.getByRole('heading', { name: '完成账号设置' })).toBeVisible();
+	await expect(page.locator('#onboarding-name')).toHaveValue('Alice');
+	await page.getByRole('button', { name: '创建账号并登录' }).click();
+
 	await expect(page).toHaveURL(`${APP}/account`);
-	await expect(page.getByRole('heading', { name: '账号与授权' })).toBeVisible();
-	await expect(page.getByText('Alice 的已授权应用')).toBeVisible();
+	await expect(page.getByRole('heading', { name: '个人控制台' })).toBeVisible();
+	await expect(page.getByText('Alice')).toBeVisible();
+	await expect(page.getByText('暂无已授权应用')).toBeVisible();
+
+	// Bilingual switcher updates UI copy immediately and persists back.
+	await page.getByRole('button', { name: '语言' }).click();
+	await expect(page.getByRole('heading', { name: 'Account Dashboard' })).toBeVisible();
+	await page.getByRole('button', { name: 'Language' }).click();
+	await expect(page.getByRole('heading', { name: '个人控制台' })).toBeVisible();
 	await context.close();
 });
 
 test('consent page approves and account can revoke', async ({ browser }) => {
 	const context = await browser.newContext();
+	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 	const verifier = 'e2e-verifier-0123456789-0123456789';
 	const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -366,12 +385,12 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 
 	await page.goto(authorize.toString());
 	await expect(page.getByRole('heading', { name: '登录 Re0Auth' })).toBeVisible();
-	await page.getByRole('button', { name: /继续登录/ }).click();
-	await expect(page.getByRole('heading', { name: '确认授权' })).toBeVisible();
-	await expect(page.getByText('E2E Client')).toBeVisible();
-	await expect(page.getByText('读取你的 Phigros 游戏数据（Phigros Query 数据源）')).toBeVisible();
-	await expect(page.getByText('读取你的 Phigros 游戏数据（PhiHub 数据源）')).toBeVisible();
-	await page.getByRole('button', { name: '批准' }).click();
+	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
+	await expect(page.getByRole('heading', { name: '授权应用访问' })).toBeVisible();
+	await expect(page.getByText('E2E Client').first()).toBeVisible();
+	await expect(page.getByText('基础身份标识')).toBeVisible();
+	await expect(page.getByText('个人资料')).toBeVisible();
+	await page.getByRole('button', { name: '允许授权' }).click();
 	await expect(page).toHaveURL(new RegExp(`127\\.0\\.0\\.1:${CALLBACK_PORT}/callback`));
 	const params = await waitForCallback();
 	expect(params.get('code')).toBeTruthy();
@@ -379,19 +398,17 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 
 	await page.goto('/account');
 	await expect(page.getByText('E2E Client')).toBeVisible();
-	// The bindings section is fed by `/api/me/bindings`. A user who has never
-	// linked an upstream still has to see the section, or the page silently
-	// hides a feature that exists.
-	await expect(page.getByRole('heading', { name: '已绑定的游戏账号' })).toBeVisible();
-	await expect(page.getByText('还没有绑定游戏账号。')).toBeVisible();
-	await page.getByRole('button', { name: /撤销 E2E Client/ }).click();
-	await expect(page.getByText('还没有应用获得授权。')).toBeVisible();
-	await page.getByRole('button', { name: /退出所有会话/ }).click();
+	await page.getByRole('button', { name: '撤销授权' }).click();
+	await page.locator('dialog').getByRole('button', { name: '撤销授权' }).click();
+	await expect(page.getByText('暂无已授权应用')).toBeVisible();
+
+	await page.getByRole('tab', { name: /登录与设备/ }).click();
+	await page.getByRole('button', { name: '退出全部会话' }).click();
 	await expect(page).toHaveURL(/\/login/);
 	await context.close();
 });
 
-test('device entry reaches ticket approval and token exchange', async ({ browser, request }) => {
+test('device entry reaches SPA approval and token exchange', async ({ browser, request }) => {
 	const authorization = await request.post('/oauth/device_authorization', {
 		form: { client_id: deviceClientId, scope: 'openid profile' }
 	});
@@ -401,16 +418,17 @@ test('device entry reaches ticket approval and token exchange', async ({ browser
 		user_code: string;
 	};
 	const context = await browser.newContext();
-	// The approval page is server-rendered and honours Accept-Language; pin the
-	// locale so assertions do not depend on the runner's browser language.
 	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 	await page.goto(`/device?user_code=${encodeURIComponent(device.user_code)}`);
-	await expect(page.getByRole('heading', { name: '批准设备' })).toBeVisible();
-	await page.getByRole('button', { name: /继续/ }).click();
-	await expect(page.getByRole('button', { name: '批准' })).toBeVisible();
-	await page.getByRole('button', { name: '批准' }).click();
-	await expect(page.getByText('设备已批准')).toBeVisible();
+	await expect(page.getByRole('heading', { name: '设备登录授权' })).toBeVisible();
+	await page.getByRole('button', { name: '登录并继续' }).click();
+	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
+	await expect(page).toHaveURL(/\/device\?user_code=/);
+	await expect(page.getByRole('heading', { name: '确认设备权限' })).toBeVisible();
+	await expect(page.getByText('E2E Device Client')).toBeVisible();
+	await page.getByRole('button', { name: '批准此设备' }).click();
+	await expect(page.getByText('设备已获授权')).toBeVisible();
 	await context.close();
 
 	const token = await request.post('/oauth/token', {
@@ -425,66 +443,57 @@ test('device entry reaches ticket approval and token exchange', async ({ browser
 	expect(body.access_token).toBeTruthy();
 });
 
-/// The path B9 fixed: a user could see the "connect an upstream" prompt but had
-/// no way to act on it. This drives the whole loop through the browser —
-/// account page, upstream consent, callback, and back — so the prompt becoming
-/// an action is proven, not assumed.
-test('account connects an upstream and the binding comes back active', async ({ browser }) => {
+test('account connects an upstream, sets account label, and revokes all bindings', async ({
+	browser
+}) => {
 	const context = await browser.newContext();
+	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 
-	await page.goto('/login?return_to=/account');
+	await page.goto('/login?return_to=/account?tab=bindings');
 	await expect(page.getByRole('heading', { name: '登录 Re0Auth' })).toBeVisible();
-	await page.getByRole('button', { name: /继续登录/ }).click();
-	await expect(page).toHaveURL(`${APP}/account`);
+	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
+	await expect(page).toHaveURL(/\/account\?tab=bindings/);
 
-	// The portal lists the configured upstream, which is what makes a connect
-	// button possible at all.
-	await expect(page.getByRole('button', { name: '连接 phigros' })).toBeVisible();
-	await page.getByRole('button', { name: '连接 phigros' }).click();
+	await expect(page.getByRole('button', { name: '授权新账号' })).toBeVisible();
+	await page.getByRole('button', { name: '授权新账号' }).click();
 
-	// The mock upstream consents and the callback redeems the code, landing the
-	// browser back on the account page.
-	await expect(page).toHaveURL(`${APP}/account`);
-	await expect(page.getByText('phigros')).toBeVisible();
-	await expect(page.getByText('已连接')).toBeVisible();
+	await expect(page).toHaveURL(/\/account\?tab=bindings/);
+	await expect(page.getByText('phigros').first()).toBeVisible();
+	await expect(page.getByText('upstream-player-42')).toBeVisible();
+	await expect(page.getByText('活跃').first()).toBeVisible();
 
-	// The killswitch removes every binding in one action and lands on the empty
-	// state, which is what proves the button is wired, not just rendered.
-	await page.getByRole('button', { name: '解除全部绑定' }).click();
-	await expect(page.getByText('还没有绑定游戏账号。')).toBeVisible();
+	await page.getByRole('button', { name: '全部解绑' }).click();
+	await page.locator('dialog').getByRole('button', { name: '全部解绑' }).click();
+	await expect(page.getByText('upstream-player-42')).toHaveCount(0);
 	await context.close();
 });
 
-/// ADR-0050: attaching a second login method, and the refusal to leave an
-/// account with none. The mock IdP answers as a different subject for the second
-/// round trip, which is exactly the case where the old code would have created a
-/// second account instead.
 test('account attaches a second login method and keeps the last one', async ({ browser }) => {
 	const context = await browser.newContext();
+	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 
-	await page.goto('/login?return_to=/account');
-	await page.getByRole('button', { name: /继续登录/ }).click();
-	await expect(page).toHaveURL(`${APP}/account`);
+	await page.goto('/login?return_to=/account?tab=security');
+	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
+	await expect(page).toHaveURL(/\/account\?tab=security/);
 
-	const methods = page.locator('section', { has: page.getByRole('heading', { name: '登录方式' }) });
-	await expect(methods.locator('.auth-row')).toHaveCount(1);
+	const detachButtons = page.getByRole('button', { name: '移除' });
+	await expect(detachButtons).toHaveCount(1);
+	await expect(detachButtons.first()).toBeDisabled();
 
-	// A second identity from the same IdP. Without the attach flow this login
-	// would create a second account and the portal would still show one method.
+	// A second identity from the same IdP attaches to the current account rather
+	// than creating a duplicate user.
 	idpSubject = 'e2e-second';
-	await page.getByRole('button', { name: '添加登录方式' }).click();
-	await expect(page.getByText('已添加新的登录方式。')).toBeVisible();
-	await expect(methods.locator('.auth-row')).toHaveCount(2);
-	await expect(page).toHaveURL(`${APP}/account`);
+	await page.getByRole('button', { name: /关联 / }).click();
+	await expect(page.getByText('新的登录方式已成功关联到当前账号。')).toBeVisible();
+	await expect(detachButtons).toHaveCount(2);
+	await expect(detachButtons.first()).toBeEnabled();
 
-	// Removing one leaves the account usable; removing the last one must not be
-	// offered at all, because that would lock the account out for good.
-	await methods.getByRole('button', { name: /移除来自/ }).first().click();
-	await expect(methods.locator('.auth-row')).toHaveCount(1);
-	await expect(methods.getByText('这是唯一的登录方式')).toBeVisible();
-	await expect(methods.getByRole('button', { name: /移除来自/ })).toBeDisabled();
+	await detachButtons.first().click();
+	await page.locator('dialog').getByRole('button', { name: '移除' }).click();
+	await expect(detachButtons).toHaveCount(1);
+	await expect(detachButtons.first()).toBeDisabled();
 
 	idpSubject = 'e2e-user';
 	await context.close();
@@ -493,7 +502,7 @@ test('account attaches a second login method and keeps the last one', async ({ b
 test('admin audit keeps the newest filter response', async ({ browser }) => {
 	const cookies = createAdminSession(path.join(work, 'config.toml'));
 	const context = await browser.newContext();
-	await context.addCookies(cookies);
+	await context.addCookies([...cookies, { name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 	const auditRow = (target: string) => ({
 		id: target,
@@ -506,7 +515,7 @@ test('admin audit keeps the newest filter response', async ({ browser }) => {
 		severity: 'info',
 		request_id: null,
 		tier: 'fact',
-		detail: '{}'
+		detail: {}
 	});
 	const initialResponse = Promise.withResolvers<void>();
 	const filteredResponse = Promise.withResolvers<void>();
@@ -532,7 +541,7 @@ test('admin audit keeps the newest filter response', async ({ browser }) => {
 	});
 	await page.goto('/admin/audit', { waitUntil: 'domcontentloaded' });
 	await page.locator('#audit-actor').fill('race-filter');
-	await page.getByRole('button', { name: '查询' }).click();
+	await page.getByRole('button', { name: '筛选' }).click();
 	await filteredRequest.promise;
 	filteredResponse.resolve();
 	await filteredResponded.promise;

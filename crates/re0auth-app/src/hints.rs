@@ -8,16 +8,22 @@ use async_trait::async_trait;
 use re0auth_api::UserId;
 use re0auth_api::ports::{BindingHints, BindingStatus, MissingBinding, RepoResult, Storage};
 
+/// Metadata surfaced on missing-binding hints for consent and device prompts.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UpstreamHintMeta {
+    pub display_name: String,
+    pub oauth: bool,
+    pub token: bool,
+    pub token_guide: Option<String>,
+}
+
 /// Reads the answer off configuration plus the user's own bindings.
 pub struct ScopeBindingHints {
     storage: Arc<dyn Storage>,
     /// Scope → the connectors whose resources require it.
-    ///
-    /// Built at startup from the same configuration the gateway's registry is
-    /// built from, so the two cannot disagree about which scope reaches which
-    /// upstream. A `ConnectorRegistry` cannot answer this: it resolves by id and
-    /// cannot enumerate, and this is the reverse direction.
     required_by: BTreeMap<String, Vec<String>>,
+    /// Per-upstream UX metadata keyed by `upstream_id`.
+    metadata: BTreeMap<String, UpstreamHintMeta>,
 }
 
 impl ScopeBindingHints {
@@ -26,7 +32,14 @@ impl ScopeBindingHints {
         Self {
             storage,
             required_by,
+            metadata: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: BTreeMap<String, UpstreamHintMeta>) -> Self {
+        self.metadata = metadata;
+        self
     }
 
     /// The scopes in `requested` that reach `upstream`, in request order.
@@ -67,8 +80,16 @@ impl BindingHints for ScopeBindingHints {
                     .iter()
                     .any(|hint: &MissingBinding| hint.upstream_id == *upstream)
             {
+                let meta = self.metadata.get(upstream);
                 missing.push(MissingBinding {
                     upstream_id: upstream.clone(),
+                    display_name: meta
+                        .map(|m| m.display_name.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| upstream.clone()),
+                    oauth: meta.is_some_and(|m| m.oauth),
+                    token: meta.is_some_and(|m| m.token),
+                    token_guide: meta.and_then(|m| m.token_guide.clone()),
                     scopes: needed,
                 });
             }
@@ -126,6 +147,9 @@ mod tests {
                     user_id: *user,
                     upstream_id: upstream.to_string(),
                     upstream_user_id: "upstream-account".to_string(),
+                    upstream_display_name: String::new(),
+                    account_label: String::new(),
+                    is_default: status != BindingStatus::Revoked,
                     status,
                     created_at: 1_000,
                     updated_at: 1_000,
@@ -176,6 +200,10 @@ mod tests {
             missing,
             vec![MissingBinding {
                 upstream_id: "phigros".to_string(),
+                display_name: "phigros".to_string(),
+                oauth: false,
+                token: false,
+                token_guide: None,
                 scopes: scopes(&["phigros.stats.read"]),
             }]
         );

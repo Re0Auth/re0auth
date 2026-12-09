@@ -1,8 +1,8 @@
 <script lang="ts">
+	import { X } from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
+	import { t } from '#lib/i18n.ts';
 
-	// 原生 <dialog> 已提供焦点陷阱、滚动锁定与 Esc 取消，
-	// 不再引入组件库；Esc 与点遮罩都走同一个关闭回调。
 	let {
 		open = $bindable(false),
 		title,
@@ -38,14 +38,26 @@
 	onclick={(event) => {
 		if (event.target === element) close();
 	}}
-	class="m-auto w-full max-w-xl rounded-md border border-border bg-bg p-0 text-fg backdrop:bg-black/50"
+	class="m-auto w-full max-w-lg rounded-xl border border-border bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/50 backdrop:backdrop-blur-[1px]"
 >
-	<div class="max-h-[80vh] overflow-y-auto p-6">
-		<h2 class="text-lg font-semibold">{title}</h2>
-		{#if description}
-			<p class="mt-1 text-sm text-fg-2">{description}</p>
-		{/if}
-		<div class="mt-4">
+	<div class="max-h-[85vh] overflow-y-auto p-6">
+		<div class="flex items-start justify-between gap-4">
+			<div class="min-w-0">
+				<h2 class="text-base font-semibold tracking-tight text-fg">{title}</h2>
+				{#if description}
+					<p class="mt-1 text-sm text-fg-2">{description}</p>
+				{/if}
+			</div>
+			<button
+				type="button"
+				class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+				aria-label={t('common.close')}
+				onclick={close}
+			>
+				<X size={16} />
+			</button>
+		</div>
+		<div class="mt-5">
 			{@render children()}
 		</div>
 	</div>

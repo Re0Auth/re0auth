@@ -525,6 +525,9 @@ async fn setup_with_providers(providers: &[(&str, &str)]) -> TestApp {
             &Client {
                 id: client_id,
                 name: "Test client".to_string(),
+                description: String::new(),
+                homepage_url: String::new(),
+                logo_url: String::new(),
                 redirect_uris: vec![REDIRECT_URI.to_string()],
                 allowed_scopes: vec!["openid".to_string(), "profile".to_string()],
                 raw_access: false,
@@ -630,6 +633,48 @@ fn login_intent(headers: &HeaderMap) -> String {
         .expect("login intent cookie")
 }
 
+fn onboarding_cookie(headers: &HeaderMap) -> String {
+    set_cookie_names(headers)
+        .into_iter()
+        .find(|pair| pair.contains("re0auth_onboarding="))
+        .expect("onboarding cookie")
+}
+
+async fn post_json(
+    app: &TestApp,
+    uri: &str,
+    body: Value,
+    headers: &[(&str, &str)],
+) -> axum::response::Response {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (key, value) in headers {
+        builder = builder.header(*key, *value);
+    }
+    app.router
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn seed_known_user(app: &TestApp, display_name: &str) {
+    let (intent, callback) = begin_login(app).await;
+    let first = get_request(app, &callback, Some(&intent)).await;
+    assert_eq!(first.status(), StatusCode::SEE_OTHER);
+    let ticket_cookie = onboarding_cookie(first.headers());
+    let done = post_json(
+        app,
+        "/api/onboarding/complete",
+        json!({ "display_name": display_name }),
+        &[(header::COOKIE.as_str(), ticket_cookie.as_str())],
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::OK);
+}
+
 fn ticket_from_html(html: &str) -> String {
     let marker = "name=\"ticket\" value=\"";
     let start = html.find(marker).expect("ticket marker") + marker.len();
@@ -672,15 +717,45 @@ async fn idp_login_creates_session_and_csrf_exchange() {
             .headers()
             .get(header::LOCATION)
             .and_then(|value| value.to_str().ok()),
-        Some(authorize_return.as_str())
+        Some("/onboarding")
     );
-    let cookies = set_cookie_names(callback.headers());
+    let onboarding = onboarding_cookie(callback.headers());
+
+    let replay = get_request(&app, &callback_uri, Some(&intent)).await;
+    assert_eq!(replay.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        replay
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/login?auth_error=login_expired")
+    );
+
+    let preview = get_request(&app, "/api/onboarding", Some(&onboarding)).await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview_json: Value =
+        serde_json::from_str(&response_text(preview).await).expect("onboarding preview json");
+    assert_eq!(preview_json["display_name"], "Alice");
+    assert_eq!(preview_json["return_to"], authorize_return);
+
+    let onboarded = post_json(
+        &app,
+        "/api/onboarding/complete",
+        json!({ "display_name": "Alice" }),
+        &[(header::COOKIE.as_str(), onboarding.as_str())],
+    )
+    .await;
+    assert_eq!(onboarded.status(), StatusCode::OK);
+    let cookies: Vec<String> = set_cookie_names(onboarded.headers())
+        .into_iter()
+        .filter(|pair| pair.starts_with("re0auth_session=") || pair.starts_with("re0auth_csrf="))
+        .collect();
     assert_eq!(cookies.len(), 2);
     let cookie = cookie_header(&cookies);
     let csrf = cookie_value(&cookies, "re0auth_csrf");
-
-    let replay = get_request(&app, &callback_uri, Some(&intent)).await;
-    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    let onboarded_json: Value =
+        serde_json::from_str(&response_text(onboarded).await).expect("onboarded json");
+    assert_eq!(onboarded_json["redirect_to"], authorize_return);
 
     let me = get_request(&app, "/api/me", Some(&cookie)).await;
     assert_eq!(me.status(), StatusCode::OK);
@@ -793,6 +868,7 @@ async fn login_callback_from_another_browser_is_rejected() {
 #[tokio::test]
 async fn device_approval_ticket_is_one_time_and_has_no_session_cookie() {
     let app = setup().await;
+    seed_known_user(&app, "Alice").await;
     let device = post_form(
         &app,
         "/oauth/device_authorization",
@@ -1423,7 +1499,19 @@ async fn a_banned_user_loses_the_session_and_cannot_log_in_again() {
     let (intent, callback) = begin_login(&app).await;
     let response = get_request(&app, &callback, Some(&intent)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let cookies = set_cookie_names(response.headers());
+    let onboarding = onboarding_cookie(response.headers());
+    let onboarded = post_json(
+        &app,
+        "/api/onboarding/complete",
+        json!({ "display_name": "Alice" }),
+        &[(header::COOKIE.as_str(), onboarding.as_str())],
+    )
+    .await;
+    assert_eq!(onboarded.status(), StatusCode::OK);
+    let cookies: Vec<String> = set_cookie_names(onboarded.headers())
+        .into_iter()
+        .filter(|pair| pair.starts_with("re0auth_session=") || pair.starts_with("re0auth_csrf="))
+        .collect();
     let cookie = cookie_header(&cookies);
 
     let user = app
@@ -1458,18 +1546,24 @@ async fn a_banned_user_loses_the_session_and_cannot_log_in_again() {
     let body: Value = serde_json::from_str(&response_text(me).await).expect("problem json");
     assert_eq!(body["code"], "account_banned");
 
-    // A fresh login is refused at the callback with a readable page.
+    // A fresh login is refused at the callback with an SPA redirect explaining the ban.
     let (intent, callback) = begin_login(&app).await;
     let response = get_request(&app, &callback, Some(&intent)).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let html = response_text(response).await;
-    assert!(html.contains("账号已被封禁"), "{html}");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/login?auth_error=account_banned")
+    );
 }
 
 /// B15: a ticket issued before the ban must not approve a device code.
 #[tokio::test]
 async fn a_banned_user_cannot_approve_a_pending_device_code() {
     let app = setup().await;
+    seed_known_user(&app, "Alice").await;
     let device = post_form(
         &app,
         "/oauth/device_authorization",

@@ -45,7 +45,6 @@ pub async fn binding_contract<S: Storage>(store: &S) {
     let replacement = Binding {
         id: BindingId::new(),
         status: BindingStatus::Active,
-        upstream_user_id: "upstream-user-2".to_string(),
         updated_at: 1_100,
         ..first.clone()
     };
@@ -65,7 +64,7 @@ pub async fn binding_contract<S: Storage>(store: &S) {
         .expect("binding exists");
     assert_eq!(stored.id, first.id, "upsert keeps the stored id");
     assert_eq!(stored.status, BindingStatus::Active);
-    assert_eq!(stored.upstream_user_id, "upstream-user-2");
+    assert!(stored.is_default);
 
     let second = Binding {
         upstream_id: "phihub".to_string(),
@@ -244,7 +243,7 @@ pub async fn binding_contract<S: Storage>(store: &S) {
 
     let wrong = Binding {
         id: BindingId::new(),
-        upstream_user_id: "wrong-user".to_string(),
+        upstream_user_id: "upstream-user-3".to_string(),
         ..with_credential.clone()
     };
     let wrong_sealed = SealedSecret::new(
@@ -612,5 +611,119 @@ pub async fn binding_contract<S: Storage>(store: &S) {
             .await
             .expect("second binding after cascade"),
         None
+    );
+
+    // G03 multi-account + update_meta + outbox + default auto-promotion.
+    let mut primary = binding(other_user.id, BindingId::new(), BindingStatus::Active, 1_600);
+    primary.upstream_id = "lxns".to_string();
+    primary.upstream_user_id = "lx-1".to_string();
+    primary.account_label = "Main".to_string();
+    let secondary = Binding {
+        id: BindingId::new(),
+        upstream_user_id: "lx-2".to_string(),
+        account_label: "Alt".to_string(),
+        is_default: false,
+        created_at: 1_610,
+        updated_at: 1_610,
+        ..primary.clone()
+    };
+    let s1 = SealedSecret::new(1, vec![0x21; 12], vec![0x31; 44], vec![0x41; 12], vec![0x51; 32])
+        .expect("sealed 1");
+    let s2 = SealedSecret::new(1, vec![0x22; 12], vec![0x32; 44], vec![0x42; 12], vec![0x52; 32])
+        .expect("sealed 2");
+    let stored_primary = store
+        .bindings()
+        .upsert_with_credential(
+            &primary,
+            &s1,
+            &fact(AuditAction::BindingCreated, 1_600, "binding"),
+            0,
+            1_600,
+        )
+        .await
+        .expect("primary lxns");
+    assert!(stored_primary.is_default);
+    let stored_secondary = store
+        .bindings()
+        .upsert_with_credential(
+            &secondary,
+            &s2,
+            &fact(AuditAction::BindingCreated, 1_610, "binding"),
+            0,
+            1_610,
+        )
+        .await
+        .expect("secondary lxns");
+    assert!(!stored_secondary.is_default);
+
+    let switched = store
+        .bindings()
+        .update_meta(&other_user.id, &secondary.id, Some("Sub"), true, 1_620)
+        .await
+        .expect("switch default");
+    assert!(switched.is_default);
+    assert_eq!(switched.account_label, "Sub");
+    assert_eq!(
+        store
+            .bindings()
+            .find(&other_user.id, "lxns")
+            .await
+            .expect("find default")
+            .expect("some")
+            .id,
+        secondary.id
+    );
+
+    let outbox_item = re0auth_api::ports::PendingUpstreamRevocation {
+        id: "outbox-1".to_string(),
+        binding_id: secondary.id,
+        upstream_id: "lxns".to_string(),
+        sealed: s2,
+        attempts: 0,
+        next_retry_at: 1_630,
+        last_error: Some("timeout".to_string()),
+        created_at: 1_630,
+        updated_at: 1_630,
+    };
+    let promoted = store
+        .bindings()
+        .revoke_with_outbox(
+            &secondary.id,
+            Some(&outbox_item),
+            &fact(AuditAction::BindingRevoked, 1_630, "binding"),
+            1_630,
+        )
+        .await
+        .expect("revoke with outbox");
+    assert_eq!(promoted, Some(primary.id));
+    assert_eq!(
+        store
+            .bindings()
+            .find(&other_user.id, "lxns")
+            .await
+            .expect("find promoted")
+            .expect("some")
+            .id,
+        primary.id
+    );
+    let due = store
+        .upstream_revocations()
+        .list_due(1_630, 10)
+        .await
+        .expect("due outbox");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, "outbox-1");
+    store
+        .upstream_revocations()
+        .delete("outbox-1")
+        .await
+        .expect("delete outbox");
+    assert!(
+        store
+            .upstream_revocations()
+            .list_due(1_700, 10)
+            .await
+            .expect("empty")
+            .is_empty()
     );
 }

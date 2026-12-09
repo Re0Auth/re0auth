@@ -21,7 +21,7 @@ use re0auth_api::ports::{
     Binding, BindingStatus, GatewayObserver, NoTelemetry, Storage, TelemetrySink, UserStatus,
 };
 use re0auth_api::secret::SecretSealer;
-use re0auth_api::{AuditId, ClientId, Clock, ConnectorId, Re0Error, UserId};
+use re0auth_api::{AuditId, BindingId, ClientId, Clock, ConnectorId, Re0Error, UserId};
 use re0auth_domain::gateway::{self, ResourceField};
 use uuid::Uuid;
 
@@ -50,6 +50,8 @@ pub struct GatewayRequest<'a> {
     pub granted_scopes: &'a [String],
     pub connector_id: ConnectorId,
     pub resource: &'a str,
+    /// Optional explicit binding id (G03). `None` resolves the default binding.
+    pub binding_id: Option<BindingId>,
     /// Raw view (INV-RAW-01). Requires both `client.raw_access` and the
     /// `<connector>.raw.read` scope; either one missing is a refusal.
     pub raw: bool,
@@ -513,13 +515,25 @@ impl GatewayService {
                 list_view,
             });
         }
-        let binding = self
+        let default_binding = self
             .storage
             .bindings()
             .find(&request.user_id, &endpoint.name)
             .await
-            .map_err(|_| GatewayError::Internal)?
-            .ok_or(GatewayError::BindingRequired)?;
+            .map_err(|_| GatewayError::Internal)?;
+        let binding = if let Some(binding_id) = request.binding_id {
+            self.storage
+                .bindings()
+                .get(&binding_id)
+                .await
+                .map_err(|_| GatewayError::Internal)?
+                .filter(|candidate| {
+                    candidate.user_id == request.user_id && candidate.upstream_id == endpoint.name
+                })
+                .ok_or(GatewayError::BindingRequired)?
+        } else {
+            default_binding.ok_or(GatewayError::BindingRequired)?
+        };
         match binding.status {
             BindingStatus::Active => {}
             BindingStatus::NeedsReauth => return Err(GatewayError::BindingNeedsReauth),

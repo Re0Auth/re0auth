@@ -35,15 +35,21 @@ use re0auth_app::admin_service::AdminService;
 use re0auth_app::auth::AuthService;
 use re0auth_app::gateway::GatewayService;
 use re0auth_app::oauth::OAuthService;
-use routes::device::{device_approve, device_deny, device_qr, device_start};
+use routes::device::{
+    device_approve, device_decide, device_deny, device_pending, device_qr, device_start,
+};
 use routes::gateway::{fetch_asset, fetch_raw, fetch_upstream, list_upstreams, resource_schema};
 use routes::oauth::{
     authorize, authorize_post, device_authorization, discovery, introspect, jwks, oauth_consent,
     oauth_pending, revoke, token, userinfo, userinfo_post,
 };
+use routes::onboarding::{
+    onboarding_cancel, onboarding_claim, onboarding_complete, onboarding_status,
+};
 use routes::session::{
     auth_callback, authorizations, begin_identity_attach, delete_account, detach_identity,
-    identities, login, logout, logout_all, me, providers, revoke_authorization,
+    identities, list_activity, list_sessions, login, logout, logout_all, me, me_catalog,
+    providers, revoke_authorization, revoke_session, update_me,
 };
 use tower_http::timeout::TimeoutLayer;
 
@@ -191,6 +197,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/providers", get(providers))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(auth_callback))
+        .route("/api/onboarding", get(onboarding_status))
+        .route("/api/onboarding/complete", post(onboarding_complete))
+        .route("/api/onboarding/claim", post(onboarding_claim))
+        .route("/api/onboarding/cancel", post(onboarding_cancel))
         .route("/oauth/authorize", get(authorize).post(authorize_post))
         .route("/oauth/device_authorization", post(device_authorization))
         .route("/oauth/token", post(token))
@@ -199,7 +209,11 @@ pub fn router(state: AppState) -> Router {
         .route("/userinfo", get(userinfo).post(userinfo_post))
         .route("/api/oauth/pending", get(oauth_pending))
         .route("/api/oauth/consent", post(oauth_consent))
-        .route("/api/me", get(me).delete(delete_account))
+        .route("/api/me", get(me).patch(update_me).delete(delete_account))
+        .route("/api/me/sessions", get(list_sessions))
+        .route("/api/me/sessions/{id}", delete(revoke_session))
+        .route("/api/me/activity", get(list_activity))
+        .route("/api/me/catalog", get(me_catalog))
         .route("/api/me/authorizations", get(authorizations))
         // Static before `{id}`: registration order decides, and `begin` would be
         // read as an identity id otherwise.
@@ -218,7 +232,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/bindings/token", post(binding_routes::bind_token))
         .route(
             "/api/me/bindings/{id}",
-            delete(binding_routes::revoke_binding),
+            patch(binding_routes::update_binding).delete(binding_routes::revoke_binding),
         )
         .route(
             "/api/me/authorizations/{client_id}",
@@ -226,6 +240,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/logout", post(logout))
         .route("/api/logout-all", post(logout_all))
+        .route("/api/device/pending", get(device_pending))
+        .route("/api/device/decide", post(device_decide))
         .route("/device/start", get(device_start))
         .route("/device/qr.svg", get(device_qr))
         .route("/device/approve", post(device_approve))

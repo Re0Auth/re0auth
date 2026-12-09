@@ -61,6 +61,8 @@ fn row_to_identity(row: &SqliteRow) -> RepoResult<Identity> {
         user_id: UserId(parse_uuid(
             &row.try_get::<String, _>("user_id").map_err(db_error)?,
         )?),
+        provider: row.try_get("provider").map_err(db_error)?,
+        display_label: row.try_get("display_label").map_err(db_error)?,
         issuer: row.try_get("issuer").map_err(db_error)?,
         subject: row.try_get("subject").map_err(db_error)?,
         created_at: row.try_get("created_at").map_err(db_error)?,
@@ -107,10 +109,13 @@ impl UserRepo for SqliteStore {
         .await
         .map_err(db_error)?;
         sqlx::query(
-            "INSERT INTO identities (id, user_id, issuer, subject, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO identities (id, user_id, provider, display_label, issuer, subject, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(identity.id.0.to_string())
         .bind(identity.user_id.0.to_string())
+        .bind(&identity.provider)
+        .bind(&identity.display_label)
         .bind(&identity.issuer)
         .bind(&identity.subject)
         .bind(identity.created_at)
@@ -136,10 +141,13 @@ impl UserRepo for SqliteStore {
     async fn link_identity(&self, identity: &Identity, fact: &SecurityFact) -> RepoResult<()> {
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         sqlx::query(
-            "INSERT INTO identities (id, user_id, issuer, subject, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO identities (id, user_id, provider, display_label, issuer, subject, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(identity.id.0.to_string())
         .bind(identity.user_id.0.to_string())
+        .bind(&identity.provider)
+        .bind(&identity.display_label)
         .bind(&identity.issuer)
         .bind(&identity.subject)
         .bind(identity.created_at)
@@ -153,7 +161,7 @@ impl UserRepo for SqliteStore {
 
     async fn list_identities(&self, user: &UserId) -> RepoResult<Vec<Identity>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, issuer, subject, created_at FROM identities \
+            "SELECT id, user_id, provider, display_label, issuer, subject, created_at FROM identities \
              WHERE user_id = ? ORDER BY created_at, id",
         )
         .bind(user.0.to_string())
@@ -418,6 +426,28 @@ impl UserRepo for SqliteStore {
                 .map_err(db_error)?;
         let count: i64 = row.try_get("n").map_err(db_error)?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn update_display_name(
+        &self,
+        id: &UserId,
+        display_name: &str,
+        now: Unix,
+    ) -> RepoResult<User> {
+        let row = sqlx::query(
+            "UPDATE users SET display_name = ?, updated_at = ? WHERE id = ? \
+             RETURNING id, display_name, role, status, created_at, updated_at",
+        )
+        .bind(display_name)
+        .bind(now)
+        .bind(id.0.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        match row {
+            Some(row) => row_to_user(&row),
+            None => Err(RepoError::NotFound),
+        }
     }
 }
 

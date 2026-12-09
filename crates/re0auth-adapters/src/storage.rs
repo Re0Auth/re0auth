@@ -32,6 +32,8 @@ mod connectors;
 mod consent;
 mod device_attempts;
 mod device_codes;
+mod outbox;
+mod pending_identities;
 mod registry;
 mod signing_keys;
 mod users;
@@ -292,6 +294,8 @@ fn row_to_session(row: &SqliteRow) -> RepoResult<Session> {
             &row.try_get::<String, _>("user_id").map_err(db_error)?,
         )?),
         csrf_hash: row.try_get("csrf_hash").map_err(db_error)?,
+        user_agent: row.try_get("user_agent").map_err(db_error)?,
+        ip_prefix: row.try_get("ip_prefix").map_err(db_error)?,
         created_at: row.try_get("created_at").map_err(db_error)?,
         last_seen_at: row.try_get("last_seen_at").map_err(db_error)?,
         idle_expires_at: row.try_get("idle_expires_at").map_err(db_error)?,
@@ -387,6 +391,9 @@ fn row_to_client(row: &SqliteRow) -> RepoResult<Client> {
             &row.try_get::<String, _>("id").map_err(db_error)?,
         )?),
         name: row.try_get("name").map_err(db_error)?,
+        description: row.try_get("description").map_err(db_error)?,
+        homepage_url: row.try_get("homepage_url").map_err(db_error)?,
+        logo_url: row.try_get("logo_url").map_err(db_error)?,
         redirect_uris: scopes_from_json(
             &row.try_get::<String, _>("redirect_uris")
                 .map_err(db_error)?,
@@ -461,6 +468,9 @@ fn row_to_binding(row: &SqliteRow) -> RepoResult<Binding> {
         )?),
         upstream_id: row.try_get("upstream_id").map_err(db_error)?,
         upstream_user_id: row.try_get("upstream_user_id").map_err(db_error)?,
+        upstream_display_name: row.try_get("upstream_display_name").map_err(db_error)?,
+        account_label: row.try_get("account_label").map_err(db_error)?,
+        is_default: row.try_get::<i64, _>("is_default").map_err(db_error)? != 0,
         status: status_from_str(&row.try_get::<String, _>("status").map_err(db_error)?)?,
         created_at: row.try_get("created_at").map_err(db_error)?,
         updated_at: row.try_get("updated_at").map_err(db_error)?,
@@ -470,18 +480,20 @@ fn row_to_binding(row: &SqliteRow) -> RepoResult<Binding> {
 }
 
 #[async_trait]
-#[async_trait]
 impl SessionRepo for SqliteStore {
     async fn create(&self, session: &Session) -> RepoResult<()> {
         sqlx::query(
             "INSERT INTO sessions \
-             (id, id_hash, user_id, csrf_hash, created_at, last_seen_at, idle_expires_at, absolute_expires_at, revoked_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, id_hash, user_id, csrf_hash, user_agent, ip_prefix, created_at, \
+              last_seen_at, idle_expires_at, absolute_expires_at, revoked_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(session.id.0.to_string())
         .bind(session.id_hash.as_slice())
         .bind(session.user_id.0.to_string())
         .bind(session.csrf_hash.as_slice())
+        .bind(&session.user_agent)
+        .bind(&session.ip_prefix)
         .bind(session.created_at)
         .bind(session.last_seen_at)
         .bind(session.idle_expires_at)
@@ -495,8 +507,8 @@ impl SessionRepo for SqliteStore {
 
     async fn find_active(&self, id_hash: &[u8], now: Unix) -> RepoResult<Option<Session>> {
         let row = sqlx::query(
-            "SELECT id, id_hash, user_id, csrf_hash, created_at, last_seen_at, \
-             idle_expires_at, absolute_expires_at, revoked_at \
+            "SELECT id, id_hash, user_id, csrf_hash, user_agent, ip_prefix, created_at, \
+             last_seen_at, idle_expires_at, absolute_expires_at, revoked_at \
              FROM sessions WHERE id_hash = ? AND revoked_at IS NULL \
              AND idle_expires_at > ? AND absolute_expires_at > ?",
         )
@@ -507,6 +519,23 @@ impl SessionRepo for SqliteStore {
         .await
         .map_err(db_error)?;
         row.as_ref().map(row_to_session).transpose()
+    }
+
+    async fn list_active_by_user(&self, user: &UserId, now: Unix) -> RepoResult<Vec<Session>> {
+        let rows = sqlx::query(
+            "SELECT id, id_hash, user_id, csrf_hash, user_agent, ip_prefix, created_at, \
+             last_seen_at, idle_expires_at, absolute_expires_at, revoked_at \
+             FROM sessions WHERE user_id = ? AND revoked_at IS NULL \
+             AND idle_expires_at > ? AND absolute_expires_at > ? \
+             ORDER BY last_seen_at DESC, id DESC",
+        )
+        .bind(user.0.to_string())
+        .bind(now)
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        rows.iter().map(row_to_session).collect()
     }
 
     async fn touch(&self, id_hash: &[u8], now: Unix, idle_expires_at: Unix) -> RepoResult<()> {
@@ -563,6 +592,20 @@ impl SessionRepo for SqliteStore {
             return Err(RepoError::NotFound);
         }
         Ok(())
+    }
+
+    async fn revoke_by_id(&self, user: &UserId, id: &SessionId, now: Unix) -> RepoResult<bool> {
+        let result = sqlx::query(
+            "UPDATE sessions SET revoked_at = ? \
+             WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(id.0.to_string())
+        .bind(user.0.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(result.rows_affected() > 0)
     }
 
     async fn revoke_all(&self, user: &UserId, now: Unix) -> RepoResult<u64> {
@@ -1160,12 +1203,15 @@ impl ClientRepo for SqliteStore {
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         sqlx::query(
             "INSERT INTO clients \
-             (id, name, redirect_uris, allowed_scopes, raw_access, status, \
-              secret_hash, secret_key_version, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, name, description, homepage_url, logo_url, redirect_uris, allowed_scopes, \
+              raw_access, status, secret_hash, secret_key_version, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(client.id.0.to_string())
         .bind(&client.name)
+        .bind(&client.description)
+        .bind(&client.homepage_url)
+        .bind(&client.logo_url)
         .bind(scopes_json(&client.redirect_uris)?)
         .bind(scopes_json(&client.allowed_scopes)?)
         .bind(i64::from(client.raw_access))
@@ -1194,8 +1240,9 @@ impl ClientRepo for SqliteStore {
 
     async fn get(&self, id: &ClientId) -> RepoResult<Option<Client>> {
         let row = sqlx::query(
-            "SELECT id, name, redirect_uris, allowed_scopes, raw_access, status, \
-             secret_hash, secret_key_version, created_at, updated_at \
+            "SELECT id, name, description, homepage_url, logo_url, redirect_uris, \
+             allowed_scopes, raw_access, status, secret_hash, secret_key_version, \
+             created_at, updated_at \
              FROM clients WHERE id = ?",
         )
         .bind(id.0.to_string())
@@ -1222,8 +1269,9 @@ impl ClientRepo for SqliteStore {
     async fn list(&self, before: Option<&ClientId>, limit: u32) -> RepoResult<Vec<Client>> {
         let cursor = before.map(|id| id.0.to_string());
         let rows = sqlx::query(
-            "SELECT id, name, redirect_uris, allowed_scopes, raw_access, status, \
-             secret_hash, secret_key_version, created_at, updated_at FROM clients \
+            "SELECT id, name, description, homepage_url, logo_url, redirect_uris, \
+             allowed_scopes, raw_access, status, secret_hash, secret_key_version, \
+             created_at, updated_at FROM clients \
              WHERE (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
         )
         .bind(&cursor)
@@ -1254,10 +1302,14 @@ impl ClientRepo for SqliteStore {
     ) -> RepoResult<()> {
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         let result = sqlx::query(
-            "UPDATE clients SET name = ?, redirect_uris = ?, allowed_scopes = ?, \
-             raw_access = ?, status = ?, updated_at = ? WHERE id = ? AND updated_at = ?",
+            "UPDATE clients SET name = ?, description = ?, homepage_url = ?, logo_url = ?, \
+             redirect_uris = ?, allowed_scopes = ?, raw_access = ?, status = ?, updated_at = ? \
+             WHERE id = ? AND updated_at = ?",
         )
         .bind(&client.name)
+        .bind(&client.description)
+        .bind(&client.homepage_url)
+        .bind(&client.logo_url)
         .bind(scopes_json(&client.redirect_uris)?)
         .bind(scopes_json(&client.allowed_scopes)?)
         .bind(i64::from(client.raw_access))

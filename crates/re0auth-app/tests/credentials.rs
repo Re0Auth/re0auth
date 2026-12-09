@@ -100,6 +100,9 @@ async fn provider_refreshes_near_expiry_and_cas_writes_the_bundle() {
         user_id: user,
         upstream_id: "phihub".to_string(),
         upstream_user_id: "player-1".to_string(),
+        upstream_display_name: String::new(),
+        account_label: String::new(),
+        is_default: true,
         status: BindingStatus::Active,
         created_at: 0,
         updated_at: 0,
@@ -121,6 +124,7 @@ async fn provider_refreshes_near_expiry_and_cas_writes_the_bundle() {
             expires_in: Some(1),
             refresh_expires_in: Some(600),
             subject: "player-1".to_string(),
+            display_name: None,
         },
         now,
     );

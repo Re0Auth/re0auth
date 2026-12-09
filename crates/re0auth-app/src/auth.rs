@@ -12,7 +12,7 @@ use re0auth_api::idp::{IdpClient, IdpError};
 use re0auth_api::oauth::{APPROVAL_TICKET_USE, ApprovalTicketClaims, TokenSigner};
 use re0auth_api::ports::{
     ApprovalDecision, ApprovalTicket, Binding, BindingStatus, Identity, LoginPurpose,
-    LoginTransaction, RepoError, Session, Storage, User, UserRole, UserStatus,
+    LoginTransaction, RepoError, Session, Storage, User, UserStatus,
 };
 use re0auth_api::{BindingId, ClientId, Clock, IdentityId, Random, SessionId, UserId};
 use re0auth_domain::{
@@ -145,6 +145,10 @@ pub struct AuthorizationView {
 pub struct BindingView {
     pub id: String,
     pub connector: String,
+    pub upstream_user_id: String,
+    pub upstream_display_name: String,
+    pub account_label: String,
+    pub is_default: bool,
     pub status: &'static str,
     pub created_at: i64,
     pub updated_at: i64,
@@ -155,21 +159,12 @@ pub struct BindingView {
 }
 
 /// The outcome of the binding killswitch.
-///
-/// A summary rather than a bare count so that adding an upstream revocation
-/// step later does not change the wire contract — but it carries no `failed`
-/// list today, because the local store commits in one transaction and cannot
-/// produce a partial success.
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct BindingRevocationSummary {
     pub revoked: u64,
-    /// Bindings the cascade left alone because the upstream would not confirm.
-    ///
-    /// A cascade keeps the credential when the upstream cannot be reached
-    /// (F-6): the credential is the only way to retry, and deleting it would
-    /// hide a token that is still alive upstream. The list makes that visible
-    /// instead of reporting a clean sweep.
+    pub queued: u64,
     pub failed: Vec<FailedRevocation>,
+    pub promoted_default_id: Option<String>,
 }
 
 /// One binding a cascade could not revoke upstream.
@@ -220,6 +215,11 @@ pub enum LoginOutcome {
         client_id: ClientId,
         scopes: Vec<String>,
     },
+    /// First-time unknown external identity awaits user confirmation on `/onboarding`.
+    Onboarding {
+        ticket: String,
+        return_to: String,
+    },
     /// The identity was attached to the account that started the flow. No session
     /// is created: the caller already has one.
     IdentityAttached,
@@ -227,13 +227,13 @@ pub enum LoginOutcome {
 
 #[derive(Clone)]
 pub struct AuthService {
-    storage: Arc<dyn Storage>,
+    pub(crate) storage: Arc<dyn Storage>,
     /// INV-IDP-01: providers keyed by their stable name. Empty means login is
     /// unavailable, which is the same state as "not configured" before.
     idps: Vec<NamedIdp>,
     signer: Arc<dyn TokenSigner>,
-    clock: Arc<dyn Clock>,
-    random: Arc<dyn Random>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) random: Arc<dyn Random>,
     issuer: String,
     secure_cookies: bool,
     /// Bounded: stale keys are pruned on access and the map has a hard cap, so
@@ -513,6 +513,18 @@ impl AuthService {
         state: &str,
         current: Option<UserId>,
     ) -> AuthResult<LoginOutcome> {
+        self.complete_login_with_meta(code, state, current, "", "")
+            .await
+    }
+
+    pub async fn complete_login_with_meta(
+        &self,
+        code: &str,
+        state: &str,
+        current: Option<UserId>,
+        user_agent: &str,
+        ip_prefix: &str,
+    ) -> AuthResult<LoginOutcome> {
         // Checked before the state lookup on purpose: an instance with no provider
         // configured cannot complete any login, so saying so is more honest than
         // reporting the state as invalid and sending the user to retry.
@@ -551,13 +563,29 @@ impl AuthService {
         // approves a device, whatever its `return_to` says.
         if transaction.purpose == LoginPurpose::Attach {
             return self
-                .attach_identity(&identity, &transaction, current, now)
+                .attach_identity(&identity, &idp.name, &transaction, current, now)
                 .await;
         }
 
-        let user_id = self.upsert_identity(&identity, now, current).await?;
+        let Some(user_id) = self.resolve_existing_identity(&identity, current).await? else {
+            return self
+                .create_pending_onboarding(&idp.name, &identity, &transaction.return_to, now)
+                .await;
+        };
 
-        if let Some(user_code) = device_user_code(&transaction.return_to)? {
+        self.finish_login_outcome(user_id, transaction.return_to, now, user_agent, ip_prefix)
+            .await
+    }
+
+    pub(crate) async fn finish_login_outcome(
+        &self,
+        user_id: UserId,
+        return_to: String,
+        now: i64,
+        user_agent: &str,
+        ip_prefix: &str,
+    ) -> AuthResult<LoginOutcome> {
+        if let Some(user_code) = device_user_code(&return_to)? {
             let normalized = device::normalize_user_code(&user_code);
             let device_code = self
                 .storage
@@ -607,19 +635,29 @@ impl AuthService {
             });
         }
 
-        let created = self.create_session(user_id).await?;
-        Ok(LoginOutcome::Session {
-            created,
-            return_to: transaction.return_to,
-        })
+        let created = self
+            .create_session_with_meta(user_id, user_agent, ip_prefix)
+            .await?;
+        Ok(LoginOutcome::Session { created, return_to })
     }
 
     pub async fn create_session(&self, user_id: UserId) -> AuthResult<CreatedSession> {
-        Ok(create_session_record(
+        self.create_session_with_meta(user_id, "", "").await
+    }
+
+    pub async fn create_session_with_meta(
+        &self,
+        user_id: UserId,
+        user_agent: &str,
+        ip_prefix: &str,
+    ) -> AuthResult<CreatedSession> {
+        Ok(create_session_record_with_meta(
             self.storage.as_ref(),
             self.clock.as_ref(),
             self.random.as_ref(),
             user_id,
+            user_agent,
+            ip_prefix,
         )
         .await?)
     }
@@ -856,6 +894,10 @@ impl AuthService {
             views.push(BindingView {
                 id: binding.id.0.to_string(),
                 connector: binding.upstream_id,
+                upstream_user_id: binding.upstream_user_id,
+                upstream_display_name: binding.upstream_display_name,
+                account_label: binding.account_label,
+                is_default: binding.is_default,
                 status: binding_status_str(binding.status),
                 created_at: binding.created_at,
                 updated_at: binding.updated_at,
@@ -992,7 +1034,9 @@ impl AuthService {
         }
         Ok(BindingRevocationSummary {
             revoked,
+            queued: 0,
             failed: Vec::new(),
+            promoted_default_id: None,
         })
     }
 
@@ -1088,22 +1132,12 @@ impl AuthService {
         }
     }
 
-    /// Resolves the account behind a freshly exchanged identity.
-    ///
-    /// `current` is the account whose session is already present, if any. When it
-    /// is set, two refusals apply (ADR-0050):
-    ///
-    /// - an identity this server has never seen is **not** turned into a new
-    ///   account: that is exactly how one person ends up with two orphans, so the
-    ///   only way forward is the account page (`login_requires_attach`);
-    /// - an identity owned by somebody else is refused instead of switching the
-    ///   session behind the user's back (`login_requires_logout`).
-    async fn upsert_identity(
+    /// Resolves an already-known `(issuer, subject)` or enforces signed-in refusals.
+    async fn resolve_existing_identity(
         &self,
         identity: &re0auth_api::idp::IdpIdentity,
-        now: i64,
         current: Option<UserId>,
-    ) -> AuthResult<UserId> {
+    ) -> AuthResult<Option<UserId>> {
         if let Some(user) = self
             .storage
             .users()
@@ -1113,70 +1147,23 @@ impl AuthService {
             if current.is_some_and(|current| current != user.id) {
                 return Err(AuthError::LoginRequiresLogout);
             }
-            // 封禁在登录入口就要拦住，不能等到会话建立之后。
             if user.status == UserStatus::Banned {
                 return Err(AuthError::AccountBanned);
             }
-            return Ok(user.id);
+            return Ok(Some(user.id));
         }
 
         if current.is_some() {
             return Err(AuthError::LoginRequiresAttach);
         }
 
-        let user = User {
-            id: UserId::new(),
-            display_name: display_name(identity),
-            role: UserRole::User,
-            status: re0auth_api::ports::UserStatus::Active,
-            created_at: now,
-            updated_at: now,
-        };
-        let linked = Identity {
-            id: IdentityId::new(),
-            user_id: user.id,
-            issuer: identity.issuer.clone(),
-            subject: identity.subject.clone(),
-            created_at: now,
-        };
-        let fact = SecurityFact::new(
-            AuditAction::IdentityAttached,
-            now,
-            format!("identity:{}", linked.id.0),
-        )
-        .actor(user.id);
-        match self
-            .storage
-            .users()
-            .create_with_identity(&user, &linked, &fact)
-            .await
-        {
-            Ok(()) => Ok(user.id),
-            Err(RepoError::Conflict(_)) => {
-                let existing = self
-                    .storage
-                    .users()
-                    .find_by_identity(&identity.issuer, &identity.subject)
-                    .await?
-                    .ok_or(AuthError::Internal)?;
-                if existing.status == UserStatus::Banned {
-                    return Err(AuthError::AccountBanned);
-                }
-                Ok(existing.id)
-            }
-            Err(error) => Err(AuthError::Repo(error)),
-        }
+        Ok(None)
     }
 
-    /// Attaches a freshly exchanged identity to the account that started the flow.
-    ///
-    /// The callback only gets here with a live session: `complete_login` passes the
-    /// caller's account as `current`, and it must equal the initiator stored on the
-    /// transaction. Re-attaching an identity the account already owns is a no-op
-    /// rather than an error: the user asked for the end state, not an operation.
     async fn attach_identity(
         &self,
         identity: &re0auth_api::idp::IdpIdentity,
+        provider: &str,
         transaction: &LoginTransaction,
         current: Option<UserId>,
         now: i64,
@@ -1197,6 +1184,8 @@ impl AuthService {
                 let linked = Identity {
                     id: IdentityId::new(),
                     user_id: initiator,
+                    provider: provider.to_string(),
+                    display_label: display_name(identity),
                     issuer: identity.issuer.clone(),
                     subject: identity.subject.clone(),
                     created_at: now,
@@ -1227,6 +1216,17 @@ pub async fn create_session_record(
     random: &dyn Random,
     user_id: UserId,
 ) -> Result<CreatedSession, RepoError> {
+    create_session_record_with_meta(storage, clock, random, user_id, "", "").await
+}
+
+pub async fn create_session_record_with_meta(
+    storage: &dyn Storage,
+    clock: &dyn Clock,
+    random: &dyn Random,
+    user_id: UserId,
+    user_agent: &str,
+    ip_prefix: &str,
+) -> Result<CreatedSession, RepoError> {
     let now = clock.now();
     let raw = URL_SAFE_NO_PAD.encode(random.bytes(32));
     let csrf_token = URL_SAFE_NO_PAD.encode(random.bytes(32));
@@ -1235,6 +1235,8 @@ pub async fn create_session_record(
         id_hash: hash_secret(&raw),
         user_id,
         csrf_hash: hash_secret(&csrf_token),
+        user_agent: user_agent.to_string(),
+        ip_prefix: ip_prefix.to_string(),
         created_at: now,
         last_seen_at: now,
         idle_expires_at: now + session_idle_ttl(now),
@@ -1292,7 +1294,7 @@ fn canonical_issuer(raw: &str) -> (String, bool) {
     }
 }
 
-fn display_name(identity: &re0auth_api::idp::IdpIdentity) -> String {
+pub(crate) fn display_name(identity: &re0auth_api::idp::IdpIdentity) -> String {
     if identity.display_name.trim().is_empty() {
         identity.subject.clone()
     } else {

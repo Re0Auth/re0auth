@@ -63,6 +63,9 @@ async fn seed_user_and_client(store: &SqliteStore) -> (UserId, ClientId) {
     let client = Client {
         id: ClientId::new(),
         name: "atomic-client".to_string(),
+        description: String::new(),
+        homepage_url: String::new(),
+        logo_url: String::new(),
         redirect_uris: vec!["https://client.example/callback".to_string()],
         allowed_scopes: vec!["openid".to_string()],
         raw_access: false,

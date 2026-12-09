@@ -1,600 +1,312 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { AlertCircle, KeyRound, Link2, LogOut, Plus, ShieldCheck, Trash2, Unlink } from 'lucide-svelte';
-	import PortalLayout from '#lib/components/layouts/PortalLayout.svelte';
-	import { Alert, AlertDescription } from '#lib/components/ui/alert/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
+	import {
+		Activity,
+		AlertCircle,
+		AppWindow,
+		CheckCircle2,
+		KeyRound,
+		Link,
+		LogOut,
+		Settings,
+		ShieldCheck
+	} from 'lucide-svelte';
 	import {
 		ApiError,
-		apiDelete,
-		apiDeleteJson,
 		apiGet,
-		apiPost,
 		apiPostNoContent,
 		authorizationsSchema,
 		bindableUpstreamsSchema,
-		bindingRevocationSchema,
-		bindingStartSchema,
 		bindingsSchema,
-		currentLocation,
+		codeMessage,
+		errorMessage,
+		fetchProviders,
+		getMeCatalog,
 		identitiesSchema,
-		identityAttachStartSchema,
+		listActivity,
+		listSessions,
 		meSchema,
-		openLogin,
 		readQuery,
-		tokenBindingSchema,
+		type ActivityItem,
 		type Authorization,
 		type BindableUpstream,
 		type Binding,
+		type CatalogConnectorItem,
 		type Identity,
-		type Me
+		type Me,
+		type Provider,
+		type SessionItem
 	} from '#lib/api.ts';
-	import { scopeSummary } from '#lib/scopes.ts';
-	import { copy } from '#lib/copy.ts';
+	import ActivityTab from '#lib/components/account/ActivityTab.svelte';
+	import AuthorizationsTab from '#lib/components/account/AuthorizationsTab.svelte';
+	import BindingsTab from '#lib/components/account/BindingsTab.svelte';
+	import SecurityTab from '#lib/components/account/SecurityTab.svelte';
+	import SettingsTab from '#lib/components/account/SettingsTab.svelte';
+	import SiteLayout from '#lib/components/layouts/SiteLayout.svelte';
+	import { t } from '#lib/i18n.ts';
+	import { toast } from '#lib/toast.svelte.ts';
+
+	type TabKey = 'authorizations' | 'bindings' | 'security' | 'activity' | 'settings';
 
 	let me = $state<Me | null>(null);
 	let authorizations = $state<Authorization[]>([]);
 	let bindings = $state<Binding[]>([]);
-	let bindableUpstreams = $state<BindableUpstream[]>([]);
+	let upstreams = $state<BindableUpstream[]>([]);
 	let identities = $state<Identity[]>([]);
-	let attaching = $state(false);
-	let detaching = $state('');
-	let deletingAccount = $state(false);
-	let confirmName = $state('');
-	let identityJustAdded = $state(false);
-	let tokenUpstream = $state("");
-	let tokenValue = $state("");
-	let tokenBusy = $state("");
-	let tokenNotice = $state("");
+	let providers = $state<Provider[]>([]);
+	let sessions = $state<SessionItem[]>([]);
+	let activity = $state<ActivityItem[]>([]);
+	let catalog = $state<CatalogConnectorItem[]>([]);
 	let loading = $state(true);
-	let error = $state('');
-	let revoking = $state('');
-	let unbinding = $state('');
-	let unbindingAll = $state(false);
-	let connecting = $state('');
-	let loggingOut = $state(false);
-	// Consumed once: a reload must not keep claiming a login just happened.
-	let justLoggedIn = $state(false);
+	let loadError = $state('');
+	let flashBanner = $state<{ kind: 'error' | 'success'; text: string } | null>(null);
+	let activeTab = $state<TabKey>('authorizations');
 
-	const connectableUpstreams = $derived(
-		bindableUpstreams.filter(
-			(upstream) =>
-				!bindings.some(
-					(binding) => binding.connector === upstream.id && binding.status === 'active'
-				)
-		)
-	);
-
-	// Bindings store the id; show the operator's label when it is configured.
-	function upstreamLabel(id: string): string {
-		return bindableUpstreams.find((upstream) => upstream.id === id)?.display_name ?? id;
-	}
-
-	onMount(async () => {
-		if (readQuery('identity') === 'attached') {
-			identityJustAdded = true;
-			history.replaceState(null, '', '/account');
-		}
-		if (readQuery('login') === 'ok') {
-			justLoggedIn = true;
-			// Drop the flag from the address bar so a refresh does not repeat it.
-			history.replaceState(null, '', '/account');
-		}
+	async function loadPortal(): Promise<void> {
+		loadError = '';
 		try {
-			me = await apiGet('/api/me', meSchema);
-			const [authorizationPage, bindingPage, identityPage, available] = await Promise.all([
+			const [
+				meRes,
+				authRes,
+				bindRes,
+				upstreamRes,
+				idRes,
+				provRes,
+				sessRes,
+				actRes,
+				catRes
+			] = await Promise.all([
+				apiGet('/api/me', meSchema),
 				apiGet('/api/me/authorizations', authorizationsSchema),
 				apiGet('/api/me/bindings', bindingsSchema),
-				apiGet('/api/me/identities', identitiesSchema),
 				apiGet('/api/me/bindings/upstreams', bindableUpstreamsSchema).catch(() => ({
 					upstreams: []
-				}))
+				})),
+				apiGet('/api/me/identities', identitiesSchema),
+				fetchProviders().catch(() => []),
+				listSessions().catch(() => []),
+				listActivity(50).catch(() => []),
+				getMeCatalog().catch(() => ({ connectors: [] }))
 			]);
-			authorizations = authorizationPage;
-			bindings = bindingPage;
-			identities = identityPage;
-			bindableUpstreams = available.upstreams;
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
+			me = meRes;
+			authorizations = authRes;
+			bindings = bindRes;
+			upstreams = upstreamRes.upstreams;
+			identities = idRes;
+			providers = provRes;
+			sessions = sessRes;
+			activity = actRes;
+			catalog = catRes.connectors;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) {
+				window.location.assign(`/login?return_to=${encodeURIComponent('/account')}`);
 				return;
 			}
-			error = describeError(cause);
+			loadError = errorMessage(err);
 		} finally {
 			loading = false;
 		}
+	}
+
+	onMount(async () => {
+		const tab = readQuery('tab') as TabKey;
+		if (['authorizations', 'bindings', 'security', 'activity', 'settings'].includes(tab)) {
+			activeTab = tab;
+		}
+		const authError = readQuery('auth_error');
+		const bindError = readQuery('bind_error');
+		const identityFlag = readQuery('identity');
+		if (authError) {
+			flashBanner = { kind: 'error', text: codeMessage(authError) };
+		} else if (bindError) {
+			flashBanner = { kind: 'error', text: codeMessage(bindError) };
+			activeTab = 'bindings';
+		} else if (identityFlag === 'attached') {
+			flashBanner = { kind: 'success', text: t('account.flash.identityAttached') };
+			activeTab = 'security';
+		}
+		if (authError || bindError || identityFlag) {
+			const url = new URL(window.location.href);
+			url.searchParams.delete('auth_error');
+			url.searchParams.delete('bind_error');
+			url.searchParams.delete('identity');
+			window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+		}
+		await loadPortal();
 	});
 
-	async function unlink(id: string): Promise<void> {
-		if (unbinding) return;
-		unbinding = id;
-		error = '';
+	function selectTab(next: TabKey): void {
+		activeTab = next;
+		const url = new URL(window.location.href);
+		url.searchParams.set('tab', next);
+		window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+	}
+
+	async function signOut(): Promise<void> {
 		try {
-			// F-6: same contract as the killswitch. The upstream is asked first,
-			// so a refused revocation keeps the row and must stay on screen.
-			const summary = await apiDeleteJson(
-				`/api/me/bindings/${encodeURIComponent(id)}`,
-				bindingRevocationSchema
-			);
-			bindings = await apiGet('/api/me/bindings', bindingsSchema);
-			if (summary.failed.length > 0) {
-				error = copy.account.cascadePartial(summary.failed.length);
-			}
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-		} finally {
-			unbinding = '';
-		}
-	}
-
-	async function revoke(clientId: string): Promise<void> {
-		if (revoking) return;
-		revoking = clientId;
-		error = '';
-		try {
-			await apiDelete(`/api/me/authorizations/${encodeURIComponent(clientId)}`);
-			authorizations = authorizations.filter((item) => item.client_id !== clientId);
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-		} finally {
-			revoking = '';
-		}
-	}
-
-	async function unlinkAll(): Promise<void> {
-		if (unbindingAll) return;
-		unbindingAll = true;
-		error = '';
-		try {
-			// F-6: the cascade keeps a binding locally when the upstream refuses,
-			// so the list is refetched instead of assumed empty.
-			const summary = await apiDeleteJson('/api/me/bindings', bindingRevocationSchema);
-			bindings = await apiGet('/api/me/bindings', bindingsSchema);
-			if (summary.failed.length > 0) {
-				error = copy.account.cascadePartial(summary.failed.length);
-			}
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-		} finally {
-			unbindingAll = false;
-		}
-	}
-
-	async function connect(upstream: string): Promise<void> {
-		if (connecting) return;
-		connecting = upstream;
-		error = '';
-		try {
-			const started = await apiPost(
-				'/api/me/bindings/begin',
-				{ upstream, return_to: '/account' },
-				bindingStartSchema
-			);
-			window.location.assign(started.authorization_url);
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-			connecting = '';
-		}
-	}
-
-	async function attachIdentity(): Promise<void> {
-		if (attaching) return;
-		attaching = true;
-		error = '';
-		try {
-			const started = await apiPost('/api/me/identities/begin', {}, identityAttachStartSchema);
-			window.location.assign(started.authorization_url);
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-			attaching = false;
-		}
-	}
-
-	async function bindToken(upstream: string): Promise<void> {
-		if (tokenBusy) return;
-		tokenBusy = upstream;
-		error = '';
-		tokenNotice = '';
-		try {
-			await apiPost('/api/me/bindings/token', { upstream, token: tokenValue }, tokenBindingSchema);
-			tokenNotice = copy.account.tokenBound;
-			tokenUpstream = '';
-			tokenValue = '';
-			bindings = await apiGet('/api/me/bindings', bindingsSchema);
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-		} finally {
-			tokenBusy = '';
-			tokenValue = '';
-		}
-	}
-
-	async function detachIdentity(id: string): Promise<void> {
-		if (detaching) return;
-		detaching = id;
-		error = '';
-		try {
-			await apiDelete(`/api/me/identities/${encodeURIComponent(id)}`);
-			identities = identities.filter((item) => item.id !== id);
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.status === 401 && cause.code !== 'missing_csrf') {
-				openLogin(currentLocation());
-				return;
-			}
-			error = describeError(cause);
-		} finally {
-			detaching = '';
-		}
-	}
-
-	async function deleteAccount(): Promise<void> {
-		if (deletingAccount || !me) return;
-		if (confirmName.trim() !== me.user.display_name) return;
-		deletingAccount = true;
-		error = '';
-		try {
-			await apiDelete('/api/me');
-			window.location.assign('/');
-		} catch (cause) {
-			error = describeError(cause);
-			deletingAccount = false;
-		}
-	}
-
-	async function logoutAll(): Promise<void> {
-		if (loggingOut) return;
-		loggingOut = true;
-		error = '';
-		try {
-			await apiPostNoContent('/api/logout-all');
-			window.location.assign('/login');
-		} catch (cause) {
-			error = describeError(cause);
-			loggingOut = false;
-		}
-	}
-
-	function describeError(cause: unknown): string {
-		if (cause instanceof ApiError) {
-			switch (cause.code) {
-				case 'identity_already_bound':
-					return copy.account.identityConflict;
-				case 'last_identity':
-					return copy.account.identityLastOne;
-				case 'bindings_not_revocable':
-					return copy.account.dangerBlocked;
-			}
-			switch (cause.status) {
-				case 403:
-					return copy.errors.checkFailed;
-				case 404:
-					return copy.errors.authorizationGone;
-				default:
-					return cause.message;
-			}
-		}
-		return copy.errors.fallback;
-	}
-
-	function formatDate(unix: number): string {
-		return new Intl.DateTimeFormat('zh-CN', {
-			dateStyle: 'medium',
-			timeStyle: 'short'
-		}).format(new Date(unix * 1000));
-	}
-
-	function bindingStatus(status: string): { label: string; hint: string } {
-		switch (status) {
-			case 'active':
-				return copy.account.bindingStatus.active;
-			case 'pending':
-				return copy.account.bindingStatus.pending;
-			case 'needs_reauth':
-				return copy.account.bindingStatus.needsReauth;
-			default:
-				return { label: status, hint: '' };
+			await apiPostNoContent('/api/logout');
+			window.location.assign('/login?signed_out=1');
+		} catch (err) {
+			toast.error(errorMessage(err));
 		}
 	}
 </script>
 
-<PortalLayout>
-	<header class="account-header">
-		<div>
-			<h1 class="auth-title">{copy.account.title}</h1>
-			<p class="auth-subtitle">
-				{me ? copy.account.subtitle(me.user.display_name) : copy.account.subtitleFallback}
-			</p>
-		</div>
-		{#if me}
-			<Button
-				variant="outline"
-				class="h-9 shrink-0 rounded-sm px-3 text-sm"
-				type="button"
-				disabled={loggingOut}
-				onclick={logoutAll}
-			>
-				<LogOut size={15} aria-hidden="true" />
-				{copy.account.logoutAll}
-			</Button>
-		{/if}
-	</header>
+<svelte:head>
+	<title>{t('account.title')} — {t('site.brand')}</title>
+</svelte:head>
 
-	{#if justLoggedIn && me}
-		<Alert class="mt-4 rounded-md">
-			<ShieldCheck />
-			<AlertDescription>{copy.account.loggedIn}</AlertDescription>
-		</Alert>
-	{/if}
-
-	{#if identityJustAdded && me}
-		<Alert class="mt-4 rounded-md">
-			<ShieldCheck />
-			<AlertDescription>{copy.account.identityAdded}</AlertDescription>
-		</Alert>
-	{/if}
-
-	<section class="bindings">
-		<h2 class="section-title">{copy.account.identitiesTitle}</h2>
-		<p class="meta">{copy.account.identitiesHint}</p>
-		{#if identities.length === 0}
-			<p class="meta">{copy.account.noIdentities}</p>
-		{:else}
-			<div class="account-list">
-				{#each identities as identity (identity.id)}
-					{@const label = copy.account.identityIssuer(identity.issuer)}
-					<article class="auth-row">
-						<div class="auth-row-main">
-							<div class="auth-row-title">
-								<KeyRound size={17} strokeWidth={1.8} aria-hidden="true" />
-								<span>{label}</span>
-							</div>
-							{#if identities.length === 1}
-								<p class="meta">{copy.account.identityLastOne}</p>
-							{/if}
-						</div>
-						<Button
-							variant="outline"
-							class="h-9 shrink-0 rounded-sm px-3 text-sm text-fg-2 hover:border-danger/40 hover:text-danger"
-							type="button"
-							disabled={detaching === identity.id || identities.length === 1}
-							aria-label={copy.account.identityDetachLabel(label)}
-							onclick={() => detachIdentity(identity.id)}
-						>
-							{copy.account.identityDetach}
-						</Button>
-					</article>
-				{/each}
-			</div>
-		{/if}
-		<div class="auth-actions">
-			<Button
-				variant="outline"
-				class="h-11 w-full rounded-sm"
-				type="button"
-				disabled={attaching}
-				onclick={attachIdentity}
-			>
-				<Plus size={16} aria-hidden="true" />
-				{copy.account.identityAdd}
-			</Button>
-		</div>
-	</section>
-
+<SiteLayout>
 	{#if loading}
-		<p class="meta">{copy.account.loading}</p>
-	{:else if error && !me}
-		<Alert variant="destructive" class="mt-4 rounded-md">
-			<AlertCircle />
-			<AlertDescription>{error}</AlertDescription>
-		</Alert>
-	{:else if authorizations.length === 0}
-		<p class="meta">{copy.account.noAuthorizations}</p>
+		<div class="py-12 text-center text-sm text-fg-2">{t('common.loading')}</div>
+	{:else if loadError || !me}
+		<div class="banner-error" role="alert">
+			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+			<span>{loadError}</span>
+		</div>
 	{:else}
-		<div class="account-list">
-			{#each authorizations as authorization (authorization.client_id)}
-				<article class="auth-row">
-					<div class="auth-row-main">
-						<div class="auth-row-title">
-							<ShieldCheck size={17} strokeWidth={1.8} aria-hidden="true" />
-							<span>{authorization.client_name}</span>
-						</div>
-						<p class="auth-row-scopes">{scopeSummary(authorization.scopes)}</p>
-						<p class="scope-name">{authorization.scopes.join(' · ')}</p>
-						<p class="meta">{copy.account.lastAuthorized(formatDate(authorization.updated_at))}</p>
+		<div class="space-y-6">
+			<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+				<div>
+					<div class="flex flex-wrap items-center gap-2.5">
+						<h1 class="text-2xl font-semibold tracking-tight text-fg">
+							{me.user.display_name}
+						</h1>
+						{#if me.user.role === 'admin'}
+							<a
+								href="/admin"
+								class="inline-flex items-center gap-1 rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-link hover:opacity-85"
+							>
+								<ShieldCheck size={12} aria-hidden="true" />
+								<span>{t('site.nav.admin')}</span>
+							</a>
+						{/if}
 					</div>
-					<Button
-						variant="outline"
-						class="h-9 shrink-0 rounded-sm px-3 text-sm text-fg-2 hover:border-danger/40 hover:text-danger"
+					<p class="mt-1 text-sm text-fg-2">{t('account.subtitle')}</p>
+				</div>
+
+				<button type="button" class="btn-secondary compact self-start sm:self-auto" onclick={signOut}>
+					<LogOut size={14} aria-hidden="true" />
+					<span>{t('site.nav.signOut')}</span>
+				</button>
+			</div>
+
+			{#if flashBanner}
+				<div
+					class={flashBanner.kind === 'error' ? 'banner-error' : 'banner-success'}
+					role={flashBanner.kind === 'error' ? 'alert' : 'status'}
+				>
+					{#if flashBanner.kind === 'error'}
+						<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+					{:else}
+						<CheckCircle2 size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+					{/if}
+					<span class="flex-1">{flashBanner.text}</span>
+					<button
 						type="button"
-						disabled={revoking === authorization.client_id}
-						aria-label={copy.account.revokeLabel(authorization.client_name)}
-						onclick={() => revoke(authorization.client_id)}
+						class="text-xs underline opacity-80 hover:opacity-100"
+						onclick={() => (flashBanner = null)}
 					>
-						{copy.account.revoke}
-					</Button>
-				</article>
-			{/each}
+						{t('common.close')}
+					</button>
+				</div>
+			{/if}
+
+			<div
+				class="flex gap-1 overflow-x-auto border-b border-border"
+				role="tablist"
+				aria-label={t('account.title')}
+			>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'authorizations'}
+					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
+					'authorizations'
+						? 'border-fg text-fg'
+						: 'border-transparent text-fg-2 hover:text-fg'}"
+					onclick={() => selectTab('authorizations')}
+				>
+					<AppWindow size={14} aria-hidden="true" />
+					<span>{t('account.tabs.authorizations')}</span>
+					<span class="rounded-full bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+						{authorizations.length}
+					</span>
+				</button>
+
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'bindings'}
+					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
+					'bindings'
+						? 'border-fg text-fg'
+						: 'border-transparent text-fg-2 hover:text-fg'}"
+					onclick={() => selectTab('bindings')}
+				>
+					<Link size={14} aria-hidden="true" />
+					<span>{t('account.tabs.bindings')}</span>
+					<span class="rounded-full bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+						{bindings.length}
+					</span>
+				</button>
+
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'security'}
+					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
+					'security'
+						? 'border-fg text-fg'
+						: 'border-transparent text-fg-2 hover:text-fg'}"
+					onclick={() => selectTab('security')}
+				>
+					<KeyRound size={14} aria-hidden="true" />
+					<span>{t('account.tabs.security')}</span>
+				</button>
+
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'activity'}
+					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
+					'activity'
+						? 'border-fg text-fg'
+						: 'border-transparent text-fg-2 hover:text-fg'}"
+					onclick={() => selectTab('activity')}
+				>
+					<Activity size={14} aria-hidden="true" />
+					<span>{t('account.tabs.activity')}</span>
+				</button>
+
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'settings'}
+					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
+					'settings'
+						? 'border-fg text-fg'
+						: 'border-transparent text-fg-2 hover:text-fg'}"
+					onclick={() => selectTab('settings')}
+				>
+					<Settings size={14} aria-hidden="true" />
+					<span>{t('account.tabs.settings')}</span>
+				</button>
+			</div>
+
+			<div class="pt-1">
+				{#if activeTab === 'authorizations'}
+					<AuthorizationsTab {authorizations} {catalog} onChanged={loadPortal} />
+				{:else if activeTab === 'bindings'}
+					<BindingsTab {bindings} {upstreams} onChanged={loadPortal} />
+				{:else if activeTab === 'security'}
+					<SecurityTab {identities} {providers} {sessions} onChanged={loadPortal} />
+				{:else if activeTab === 'activity'}
+					<ActivityTab items={activity} />
+				{:else}
+					<SettingsTab {me} onUpdated={loadPortal} />
+				{/if}
+			</div>
 		</div>
 	{/if}
-
-	{#if error && me}
-		<Alert variant="destructive" class="mt-4 rounded-md">
-			<AlertCircle />
-			<AlertDescription>{error}</AlertDescription>
-		</Alert>
-	{/if}
-
-	<section class="bindings">
-		<h2 class="section-title">{copy.account.bindingsTitle}</h2>
-		{#if bindings.length === 0}
-			<p class="meta">{copy.account.noBindings}</p>
-		{:else}
-			<div class="account-list">
-				{#each bindings as binding (binding.id)}
-					{@const state = bindingStatus(binding.status)}
-					<article class="auth-row">
-						<div class="auth-row-main">
-							<div class="auth-row-title">
-								<Link2 size={17} strokeWidth={1.8} aria-hidden="true" />
-								<span>{upstreamLabel(binding.connector)}</span>
-							</div>
-							<p class="auth-row-scopes">
-								{state.label}{#if binding.last_refreshed_at}
-									· {copy.account.lastRefreshed(formatDate(binding.last_refreshed_at))}{/if}
-							</p>
-							{#if state.hint}
-								<p class="meta">{state.hint}</p>
-							{/if}
-						</div>
-						<Button
-							variant="outline"
-							class="h-9 shrink-0 rounded-sm px-3 text-sm text-fg-2 hover:border-danger/40 hover:text-danger"
-							type="button"
-							disabled={unbinding === binding.id}
-							aria-label={copy.account.unbindLabel(upstreamLabel(binding.connector))}
-							onclick={() => unlink(binding.id)}
-						>
-							{copy.account.unbind}
-						</Button>
-					</article>
-				{/each}
-			</div>
-		{/if}
-		{#if bindings.length > 0}
-			<div class="auth-actions">
-				<Button
-					variant="outline"
-					class="h-11 w-full rounded-sm text-fg-2 hover:border-danger/40 hover:text-danger"
-					type="button"
-					disabled={unbindingAll}
-					onclick={unlinkAll}
-				>
-					<Unlink size={16} aria-hidden="true" />
-					{copy.account.unbindAll}
-				</Button>
-			</div>
-		{/if}
-		{#if connectableUpstreams.length > 0}
-			<div class="account-list">
-				{#each connectableUpstreams as upstream (upstream.id)}
-					<article class="auth-row">
-						<div class="auth-row-main">
-							<div class="auth-row-title">
-								<Link2 size={17} strokeWidth={1.8} aria-hidden="true" />
-								<span>{upstream.display_name}</span>
-							</div>
-							<p class="meta">{copy.account.notConnected}</p>
-						</div>
-						{#if upstream.oauth}
-							<Button
-								variant="outline"
-								class="h-9 shrink-0 rounded-sm px-3 text-sm"
-								type="button"
-								disabled={connecting === upstream.id}
-								aria-label={copy.account.connectLabel(upstream.display_name)}
-								onclick={() => connect(upstream.id)}
-							>
-								<Plus size={15} aria-hidden="true" />
-								{copy.account.connect}
-							</Button>
-						{/if}
-						{#if upstream.token}
-							<Button
-								variant="outline"
-								class="h-9 shrink-0 rounded-sm px-3 text-sm"
-								type="button"
-								onclick={() => {
-									tokenUpstream = upstream.id;
-									tokenValue = '';
-								}}
-							>
-								{copy.account.tokenPaste}
-							</Button>
-						{/if}
-					</article>
-				{/each}
-			</div>
-		{/if}
-		{#if tokenNotice}
-			<Alert class="mt-4 rounded-md">
-				<ShieldCheck />
-				<AlertDescription>{tokenNotice}</AlertDescription>
-			</Alert>
-		{/if}
-		{#if tokenUpstream}
-			<div class="auth-row">
-				<div class="auth-row-main">
-					<label class="meta" for="upstream-token">
-						{copy.account.tokenLabel(upstreamLabel(tokenUpstream))}
-					</label>
-					<Input
-						id="upstream-token"
-						type="password"
-						class="mt-2"
-						bind:value={tokenValue}
-						autocomplete="off"
-						placeholder={copy.account.tokenPlaceholder}
-					/>
-					<p class="meta">{copy.account.tokenHint}</p>
-				</div>
-				<Button
-					variant="outline"
-					class="h-9 shrink-0 rounded-sm px-3 text-sm"
-					type="button"
-					disabled={!tokenValue.trim() || tokenBusy === tokenUpstream}
-					onclick={() => bindToken(tokenUpstream)}
-				>
-					{copy.account.tokenSubmit}
-				</Button>
-			</div>
-		{/if}
-	</section>
-
-	{#if me}
-		<section class="bindings">
-			<h2 class="section-title">{copy.account.dangerTitle}</h2>
-			<p class="meta">{copy.account.dangerDeleteHint}</p>
-			<label class="meta" for="confirm-name">{copy.account.dangerTypeName(me.user.display_name)}</label>
-			<Input id="confirm-name" bind:value={confirmName} autocomplete="off" class="mt-2" />
-			<div class="auth-actions">
-				<Button
-					variant="outline"
-					class="h-11 w-full rounded-sm text-fg-2 hover:border-danger/40 hover:text-danger"
-					type="button"
-					disabled={deletingAccount || confirmName.trim() !== me.user.display_name}
-					onclick={deleteAccount}
-				>
-					<Trash2 size={16} aria-hidden="true" />
-					{deletingAccount ? copy.account.dangerDeleting : copy.account.dangerDelete}
-				</Button>
-			</div>
-		</section>
-	{/if}
-
-	<p class="meta"><a href="/">{copy.account.backHome}</a></p>
-</PortalLayout>
+</SiteLayout>

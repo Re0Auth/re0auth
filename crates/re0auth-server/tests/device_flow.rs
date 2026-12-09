@@ -128,6 +128,9 @@ async fn setup_with_random_and_scopes(
             &Client {
                 id: client_id,
                 name: "device-client".to_string(),
+                description: String::new(),
+                homepage_url: String::new(),
+                logo_url: String::new(),
                 redirect_uris: vec!["https://client.example/callback".to_string()],
                 allowed_scopes: client_scopes
                     .unwrap_or(&["openid", "profile"])

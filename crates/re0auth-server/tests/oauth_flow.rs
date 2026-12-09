@@ -124,6 +124,8 @@ async fn setup_with_scopes(client_scopes: Option<&[&str]>) -> TestApp {
             id_hash: hash_secret(SESSION_RAW),
             user_id,
             csrf_hash: hash_secret("csrf"),
+            user_agent: String::new(),
+            ip_prefix: String::new(),
             created_at: now,
             last_seen_at: now,
             idle_expires_at: now + 3_600,
@@ -140,6 +142,9 @@ async fn setup_with_scopes(client_scopes: Option<&[&str]>) -> TestApp {
             &Client {
                 id: client_id,
                 name: "flow-client".to_string(),
+                description: String::new(),
+                homepage_url: String::new(),
+                logo_url: String::new(),
                 redirect_uris: vec![REDIRECT_URI.to_string()],
                 allowed_scopes: client_scopes
                     .unwrap_or(&["openid", "profile"])
@@ -1432,6 +1437,9 @@ async fn insert_second_client(app: &TestApp) -> ClientId {
             &Client {
                 id: client_id,
                 name: "second-client".to_string(),
+                description: String::new(),
+                homepage_url: String::new(),
+                logo_url: String::new(),
                 redirect_uris: vec![REDIRECT_URI.to_string()],
                 allowed_scopes: vec!["openid".to_string(), "profile".to_string()],
                 raw_access: false,
@@ -1707,6 +1715,9 @@ async fn deleting_an_account_with_a_live_binding_is_refused() {
                 user_id: app.user_id,
                 upstream_id: "phigros".to_string(),
                 upstream_user_id: "upstream-user".to_string(),
+                upstream_display_name: String::new(),
+                account_label: String::new(),
+                is_default: true,
                 status: re0auth_api::ports::BindingStatus::Active,
                 created_at: now,
                 updated_at: now,

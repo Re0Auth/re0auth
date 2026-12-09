@@ -1,55 +1,61 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Alert, AlertDescription } from '#lib/components/ui/alert/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
-	import { Label } from '#lib/components/ui/label/index.js';
+	import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-svelte';
 	import {
 		ApiError,
 		adminAuditPageSchema,
 		apiGet,
+		errorMessage,
+		readQuery,
 		type AdminAudit
 	} from '#lib/api.ts';
-	import { copy } from '#lib/copy.ts';
-	import { copyText, formatTime } from '#lib/admin/format.ts';
+	import { formatTime } from '#lib/admin/format.ts';
+	import CopyButton from '#lib/components/ui/CopyButton.svelte';
+	import EmptyState from '#lib/components/ui/EmptyState.svelte';
+	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
+	import { t } from '#lib/i18n.ts';
+
+	const quickActions = [
+		'client_created',
+		'user_banned',
+		'binding_revoked',
+		'binding_killswitch'
+	] as const;
 
 	let items = $state<AdminAudit[]>([]);
 	let cursor = $state<string | null>(null);
 	let loading = $state(true);
 	let loadingMore = $state(false);
-	let querySequence = 0;
 	let error = $state('');
-	let copiedId = $state('');
-	let copyFailedId = $state('');
+	let expanded = $state<Record<string, boolean>>({});
+	let requestSeq = 0;
 
-	// 时间输入是本地 datetime-local，服务端只要 Unix 秒。
-	let filter = $state({ actor: '', client: '', action: '', tier: '', from: '', to: '' });
+	let actor = $state('');
+	let client = $state('');
+	let action = $state('');
+	let tier = $state('');
 
 	onMount(() => {
+		actor = readQuery('actor');
+		client = readQuery('client');
+		action = readQuery('action');
+		tier = readQuery('tier');
 		void load(true);
 	});
 
-	function unix(value: string): string | null {
-		if (!value) return null;
-		const ms = new Date(value).getTime();
-		return Number.isNaN(ms) ? null : String(Math.floor(ms / 1000));
-	}
-
-	function queryParams(): URLSearchParams {
-		const params = new URLSearchParams({ limit: '50' });
-		if (filter.actor.trim()) params.set('actor', filter.actor.trim());
-		if (filter.client.trim()) params.set('client', filter.client.trim());
-		if (filter.action.trim()) params.set('action', filter.action.trim());
-		if (filter.tier) params.set('tier', filter.tier);
-		const from = unix(filter.from);
-		const to = unix(filter.to);
-		if (from) params.set('from', from);
-		if (to) params.set('to', to);
-		return params;
+	function syncUrl(): void {
+		const params = new URLSearchParams();
+		if (actor.trim()) params.set('actor', actor.trim());
+		if (client.trim()) params.set('client', client.trim());
+		if (action.trim()) params.set('action', action.trim());
+		if (tier) params.set('tier', tier);
+		const qs = params.toString();
+		const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+		window.history.replaceState(null, '', nextUrl);
 	}
 
 	async function load(reset: boolean): Promise<void> {
-		const request = ++querySequence;
+		const seq = ++requestSeq;
 		error = '';
 		if (reset) {
 			loading = true;
@@ -58,17 +64,21 @@
 			loadingMore = true;
 		}
 		try {
-			const params = queryParams();
+			const params = new URLSearchParams({ limit: '50' });
+			if (actor.trim()) params.set('actor', actor.trim());
+			if (client.trim()) params.set('client', client.trim());
+			if (action.trim()) params.set('action', action.trim());
+			if (tier) params.set('tier', tier);
 			if (!reset && cursor) params.set('cursor', cursor);
 			const page = await apiGet(`/api/admin/audit?${params}`, adminAuditPageSchema);
-			if (request !== querySequence) return;
+			if (seq !== requestSeq) return;
 			items = reset ? page.items : [...items, ...page.items];
 			cursor = page.next_cursor;
 		} catch (cause) {
-			if (request !== querySequence) return;
+			if (seq !== requestSeq) return;
 			error = describe(cause);
 		} finally {
-			if (request === querySequence) {
+			if (seq === requestSeq) {
 				loading = false;
 				loadingMore = false;
 			}
@@ -77,135 +87,203 @@
 
 	function describe(cause: unknown): string {
 		if (cause instanceof ApiError) {
-			if (cause.status === 404) return copy.admin.notConfigured;
-			if (cause.status === 403) return copy.admin.forbiddenBody;
-			return `${cause.code}: ${cause.message}`;
+			if (cause.status === 404) return t('admin.notConfigured');
+			if (cause.status === 403) return t('admin.forbiddenBody');
+			return errorMessage(cause);
 		}
-		return copy.admin.loadFailed;
+		return t('admin.loadFailed');
 	}
 
-	async function copyId(id: string): Promise<void> {
-		if (await copyText(id)) {
-			copiedId = id;
-			copyFailedId = '';
-		} else {
-			copyFailedId = id;
-			copiedId = '';
-		}
+	function applyFilter(event: SubmitEvent): void {
+		event.preventDefault();
+		syncUrl();
+		void load(true);
+	}
+
+	function selectQuickAction(nextAction: string): void {
+		action = action === nextAction ? '' : nextAction;
+		syncUrl();
+		void load(true);
+	}
+
+	function resetFilter(): void {
+		actor = '';
+		client = '';
+		action = '';
+		tier = '';
+		syncUrl();
+		void load(true);
+	}
+
+	function toggleRow(id: string): void {
+		expanded = { ...expanded, [id]: !expanded[id] };
 	}
 </script>
 
-<div>
-	<h2 class="text-lg font-semibold">{copy.admin.audit.title}</h2>
-	<p class="mt-1 text-sm text-fg-2">{copy.admin.audit.subtitle}</p>
-</div>
+<div class="space-y-5">
+	<div>
+		<h2 class="text-xl font-semibold tracking-tight text-fg">{t('admin.audit.title')}</h2>
+		<p class="mt-1 text-sm text-fg-2">{t('admin.audit.subtitle')}</p>
+	</div>
 
-<form
-	class="mt-4 flex flex-wrap items-end gap-3"
-	onsubmit={(event) => {
-		event.preventDefault();
-		void load(true);
-	}}
->
-	<div>
-		<Label class="mb-1.5 block" for="audit-actor">{copy.admin.audit.actor}</Label>
-		<Input id="audit-actor" class="h-9 w-64 rounded-sm font-mono text-xs" bind:value={filter.actor} />
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="audit-client">{copy.admin.audit.client}</Label>
-		<Input id="audit-client" class="h-9 w-64 rounded-sm font-mono text-xs" bind:value={filter.client} />
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="audit-action">{copy.admin.audit.action}</Label>
-		<Input
-			id="audit-action"
-			class="h-9 w-44 rounded-sm font-mono text-xs"
-			placeholder={copy.admin.audit.actionHint}
-			bind:value={filter.action}
-		/>
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="audit-tier">{copy.admin.audit.tier}</Label>
-		<select id="audit-tier" class="input h-9" bind:value={filter.tier}>
-			<option value="">—</option>
-			<option value="fact">{copy.admin.tier.fact}</option>
-			<option value="telemetry">{copy.admin.tier.telemetry}</option>
-		</select>
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="audit-from">{copy.admin.audit.from}</Label>
-		<input id="audit-from" type="datetime-local" class="input h-9" bind:value={filter.from} />
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="audit-to">{copy.admin.audit.to}</Label>
-		<input id="audit-to" type="datetime-local" class="input h-9" bind:value={filter.to} />
-	</div>
-	<Button type="submit">{copy.admin.audit.apply}</Button>
-	<Button
-		variant="outline"
-		type="button"
-		onclick={() => {
-			filter = { actor: '', client: '', action: '', tier: '', from: '', to: '' };
-			void load(true);
-		}}>{copy.admin.audit.reset}</Button
-	>
-</form>
+	<form class="surface-card space-y-3 p-4" onsubmit={applyFilter}>
+		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+			<div>
+				<label class="mb-1 block text-xs font-medium text-fg-2" for="audit-actor">
+					{t('admin.audit.actorFilter')}
+				</label>
+				<input id="audit-actor" class="input font-mono text-xs" bind:value={actor} />
+			</div>
+			<div>
+				<label class="mb-1 block text-xs font-medium text-fg-2" for="audit-client">
+					{t('admin.audit.clientFilter')}
+				</label>
+				<input id="audit-client" class="input font-mono text-xs" bind:value={client} />
+			</div>
+			<div>
+				<label class="mb-1 block text-xs font-medium text-fg-2" for="audit-action">
+					{t('admin.audit.actionFilter')}
+				</label>
+				<input id="audit-action" class="input font-mono text-xs" bind:value={action} />
+			</div>
+			<div>
+				<label class="mb-1 block text-xs font-medium text-fg-2" for="audit-tier">
+					{t('admin.audit.tierFilter')}
+				</label>
+				<select id="audit-tier" class="select" bind:value={tier}>
+					<option value="">{t('common.all')}</option>
+					<option value="fact">{t('status.fact')}</option>
+					<option value="telemetry">{t('status.telemetry')}</option>
+				</select>
+			</div>
+			<div class="flex items-end gap-2">
+				<button type="submit" class="btn-primary compact flex-1">
+					{t('common.filter')}
+				</button>
+				<button type="button" class="btn-secondary compact" onclick={resetFilter}>
+					{t('common.reset')}
+				</button>
+			</div>
+		</div>
 
-{#if error}
-	<Alert variant="destructive" class="mt-4 rounded-md"><AlertDescription>{error}</AlertDescription></Alert>
-{/if}
+		<div class="flex flex-wrap items-center gap-1.5">
+			{#each quickActions as chip (chip)}
+				<button
+					type="button"
+					class="rounded-md border px-2 py-0.5 font-mono text-xs transition-colors {action ===
+					chip
+						? 'border-accent bg-accent/12 font-medium text-accent'
+						: 'border-border bg-bg text-fg-2 hover:border-border-strong'}"
+					onclick={() => selectQuickAction(chip)}
+				>
+					{chip}
+				</button>
+			{/each}
+		</div>
+	</form>
 
-{#if loading}
-	<p class="meta mt-6">{copy.admin.loading}</p>
-{:else if items.length === 0}
-	<p class="meta mt-6">{copy.admin.empty}</p>
-{:else}
-	<div class="mt-6 overflow-x-auto rounded-md border border-border">
-		<table class="w-full text-left text-sm">
-			<thead class="border-b border-border bg-surface text-fg-2">
-				<tr>
-					<th class="px-4 py-2 font-medium">{copy.admin.time}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.audit.action}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.audit.outcome}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.audit.severity}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.audit.detail}</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each items as record (record.id)}
-					<tr class="border-b border-border last:border-0">
-						<td class="px-4 py-3 align-top text-xs text-fg-3">{formatTime(record.occurred_at)}</td>
-						<td class="px-4 py-3 align-top font-mono text-xs">{record.action}</td>
-						<td class="px-4 py-3 align-top text-xs">
-							{copy.admin.outcome[record.outcome as keyof typeof copy.admin.outcome] ?? record.outcome}
-						</td>
-						<td class="px-4 py-3 align-top text-xs">
-							{copy.admin.severity[record.severity as keyof typeof copy.admin.severity] ?? record.severity}
-						</td>
-						<td class="px-4 py-3 align-top">
-							<div class="max-w-xl break-words text-xs">{record.detail}</div>
-							<div class="mt-1 break-all font-mono text-xs text-fg-3">{record.target}</div>
-							{#if record.request_id}
-								<button
-									class="mt-1 break-all text-left font-mono text-xs text-fg-3 underline decoration-dotted"
-									type="button"
-									onclick={() => copyId(record.request_id ?? '')}
-								>
-									{record.request_id}
-									{#if copiedId === record.request_id}· {copy.admin.copied}{:else if copyFailedId === record.request_id}· {copy.admin.copyFailed}{/if}
-								</button>
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
-	{#if cursor}
-		<div class="auth-actions mt-4">
-			<Button variant="outline" type="button" disabled={loadingMore} onclick={() => load(false)}>
-				{copy.admin.loadMore}
-			</Button>
+	{#if error}
+		<div class="banner-error" role="alert">
+			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+			<span>{error}</span>
 		</div>
 	{/if}
-{/if}
+
+	{#if loading}
+		<div class="space-y-3">
+			{#each [1, 2, 3] as item (item)}
+				<div class="surface-card h-16 animate-pulse bg-surface-2/40"></div>
+			{/each}
+		</div>
+	{:else if items.length === 0}
+		<EmptyState title={t('admin.audit.empty')} />
+	{:else}
+		<div class="surface-card overflow-x-auto">
+			<table class="w-full border-collapse text-left text-sm">
+				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
+					<tr>
+						<th class="px-4 py-2.5">{t('admin.audit.time')}</th>
+						<th class="px-4 py-2.5">{t('admin.audit.action')}</th>
+						<th class="px-4 py-2.5">{t('admin.audit.outcome')}</th>
+						<th class="px-4 py-2.5">{t('admin.audit.severity')}</th>
+						<th class="px-4 py-2.5">{t('admin.audit.actor')}</th>
+						<th class="px-4 py-2.5">{t('admin.audit.target')}</th>
+						<th class="px-4 py-2.5 text-right">{t('admin.audit.rawDetail')}</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-border/70">
+					{#each items as entry (entry.id)}
+						<tr class="transition-colors hover:bg-hover/40">
+							<td class="whitespace-nowrap px-4 py-3 text-xs text-fg-2">
+								{formatTime(entry.occurred_at)}
+							</td>
+							<td class="px-4 py-3">
+								<div class="flex flex-wrap items-center gap-1.5">
+									<code class="font-mono text-xs font-medium text-fg">
+										{entry.action}
+									</code>
+									<StatusBadge status={entry.tier} />
+								</div>
+								{#if entry.request_id}
+									<div class="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-fg-3">
+										<span>{t('admin.audit.requestId')}: {entry.request_id}</span>
+										<CopyButton value={entry.request_id} />
+									</div>
+								{/if}
+							</td>
+							<td class="px-4 py-3">
+								<StatusBadge status={entry.outcome} />
+							</td>
+							<td class="px-4 py-3">
+								<StatusBadge status={entry.severity} />
+							</td>
+							<td class="px-4 py-3 font-mono text-xs text-fg-2">
+								{entry.actor_user_id ?? t('common.none')}
+							</td>
+							<td class="px-4 py-3 font-mono text-xs text-fg-2">
+								{entry.target ?? entry.client_id ?? t('common.none')}
+							</td>
+							<td class="px-4 py-3 text-right">
+								<button
+									type="button"
+									class="btn-secondary compact"
+									onclick={() => toggleRow(entry.id)}
+								>
+									{#if expanded[entry.id]}
+										<ChevronDown size={13} aria-hidden="true" />
+										<span>{t('common.hideDetails')}</span>
+									{:else}
+										<ChevronRight size={13} aria-hidden="true" />
+										<span>{t('common.viewDetails')}</span>
+									{/if}
+								</button>
+							</td>
+						</tr>
+						{#if expanded[entry.id]}
+							<tr class="bg-surface-2/40">
+								<td colspan="7" class="px-4 py-3">
+									<pre
+										class="overflow-x-auto rounded-lg border border-border bg-bg p-3 font-mono text-xs text-fg-2"
+									>{JSON.stringify(entry.detail, null, 2)}</pre>
+								</td>
+							</tr>
+						{/if}
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		{#if cursor}
+			<div class="flex justify-center">
+				<button
+					type="button"
+					class="btn-secondary compact"
+					disabled={loadingMore}
+					onclick={() => load(false)}
+				>
+					{loadingMore ? t('common.loading') : t('common.loadMore')}
+				</button>
+			</div>
+		{/if}
+	{/if}
+</div>

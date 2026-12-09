@@ -203,8 +203,8 @@ impl ConnectorAuth for ConfiguredConnectorAuth {
         let credential = SecretString::from(response.access_token);
         let refresh_token = response.refresh_token.map(SecretString::from);
 
-        let subject = self
-            .subject(
+        let (subject, display_name) = self
+            .account_identity(
                 client.as_ref(),
                 &config.userinfo_endpoint,
                 config.subject_field.as_str(),
@@ -217,6 +217,7 @@ impl ConnectorAuth for ConfiguredConnectorAuth {
             expires_in: response.expires_in,
             refresh_expires_in: response.refresh_expires_in,
             subject,
+            display_name,
         })
     }
 
@@ -230,8 +231,8 @@ impl ConnectorAuth for ConfiguredConnectorAuth {
             .get(&endpoint.name)
             .ok_or(UpstreamError::Rejected)?;
         let client = self.clients.get(endpoint)?;
-        let subject = self
-            .subject(
+        let (subject, display_name) = self
+            .account_identity(
                 client.as_ref(),
                 &config.userinfo_endpoint,
                 &config.subject_field,
@@ -244,6 +245,7 @@ impl ConnectorAuth for ConfiguredConnectorAuth {
             expires_in: None,
             refresh_expires_in: None,
             subject,
+            display_name,
         })
     }
 
@@ -380,6 +382,18 @@ fn read_subject(document: &serde_json::Value, field: &str) -> Option<String> {
     }
 }
 
+fn read_display_name(document: &serde_json::Value) -> Option<String> {
+    for key in ["display_name", "nickname", "name", "username", "login"] {
+        if let Some(serde_json::Value::String(text)) = document.get(key) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 impl ConfiguredConnectorAuth {
     /// Reads the upstream account this credential speaks for.
     ///
@@ -387,18 +401,20 @@ impl ConfiguredConnectorAuth {
     /// not establish would leave a binding the gateway cannot address — every
     /// later read would send the wrong subject upstream — so the exchange is
     /// treated as incomplete rather than partially successful.
-    async fn subject(
+    async fn account_identity(
         &self,
         client: &re0auth_runtime::http_client::GuardedClient,
         userinfo_endpoint: &str,
         field: &str,
         credential: &SecretString,
-    ) -> Result<String, UpstreamError> {
+    ) -> Result<(String, Option<String>), UpstreamError> {
         let document: serde_json::Value = client
             .get_json_with_bearer(userinfo_endpoint, credential.expose_secret())
             .await
             .map_err(|error| map_auth_error(&error))?;
-        read_subject(&document, field).ok_or(UpstreamError::NotFound)
+        let subject = read_subject(&document, field).ok_or(UpstreamError::NotFound)?;
+        let display_name = read_display_name(&document);
+        Ok((subject, display_name))
     }
 }
 

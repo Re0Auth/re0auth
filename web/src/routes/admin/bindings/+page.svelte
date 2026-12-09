@@ -1,49 +1,69 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Alert, AlertDescription } from '#lib/components/ui/alert/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
-	import { Label } from '#lib/components/ui/label/index.js';
-	import Modal from '#lib/components/admin/Modal.svelte';
+	import { AlertCircle, ShieldAlert, Trash2 } from 'lucide-svelte';
 	import {
 		ApiError,
 		adminBindingPageSchema,
 		apiDelete,
 		apiGet,
+		errorMessage,
+		readQuery,
+		triggerKillswitch,
 		type AdminBinding
 	} from '#lib/api.ts';
-	import { copy } from '#lib/copy.ts';
 	import { formatTime } from '#lib/admin/format.ts';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import CopyButton from '#lib/components/ui/CopyButton.svelte';
+	import EmptyState from '#lib/components/ui/EmptyState.svelte';
+	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
+	import { t } from '#lib/i18n.ts';
+	import { toast } from '#lib/toast.svelte.ts';
+
+	const statuses = ['pending', 'active', 'needs_reauth', 'revoked'] as const;
 
 	let items = $state<AdminBinding[]>([]);
 	let cursor = $state<string | null>(null);
 	let loading = $state(true);
 	let loadingMore = $state(false);
-	let querySequence = 0;
 	let error = $state('');
-	let notice = $state('');
+	let requestSeq = 0;
+
+	let user = $state('');
+	let upstream = $state('');
+	let status = $state('');
+
 	let busyId = $state('');
-	let confirmOpen = $state(false);
-	let target = $state<AdminBinding | null>(null);
+	let revokeTarget = $state<AdminBinding | null>(null);
+	let revokeOpen = $state(false);
 
-	let filter = $state({ user: '', connector: '', status: '' });
+	let killswitchOpen = $state(false);
+	let killswitchBusy = $state(false);
 
-	const statuses = ['pending', 'active', 'needs_reauth', 'revoked'] as const;
+	const killswitchScope = $derived(
+		user.trim()
+			? t('admin.bindings.killswitchScopeUser', { user: user.trim() })
+			: t('admin.bindings.killswitchScopeAll')
+	);
 
 	onMount(() => {
+		user = readQuery('user');
+		upstream = readQuery('upstream');
+		status = readQuery('status');
 		void load(true);
 	});
 
-	function queryParams(): URLSearchParams {
-		const params = new URLSearchParams({ limit: '50' });
-		if (filter.user.trim()) params.set('user', filter.user.trim());
-		if (filter.connector.trim()) params.set('connector', filter.connector.trim());
-		if (filter.status) params.set('status', filter.status);
-		return params;
+	function syncUrl(): void {
+		const params = new URLSearchParams();
+		if (user.trim()) params.set('user', user.trim());
+		if (upstream.trim()) params.set('upstream', upstream.trim());
+		if (status) params.set('status', status);
+		const qs = params.toString();
+		const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+		window.history.replaceState(null, '', nextUrl);
 	}
 
 	async function load(reset: boolean): Promise<void> {
-		const request = ++querySequence;
+		const seq = ++requestSeq;
 		error = '';
 		if (reset) {
 			loading = true;
@@ -52,17 +72,20 @@
 			loadingMore = true;
 		}
 		try {
-			const params = queryParams();
+			const params = new URLSearchParams({ limit: '50' });
+			if (user.trim()) params.set('user', user.trim());
+			if (upstream.trim()) params.set('upstream', upstream.trim());
+			if (status) params.set('status', status);
 			if (!reset && cursor) params.set('cursor', cursor);
 			const page = await apiGet(`/api/admin/bindings?${params}`, adminBindingPageSchema);
-			if (request !== querySequence) return;
+			if (seq !== requestSeq) return;
 			items = reset ? page.items : [...items, ...page.items];
 			cursor = page.next_cursor;
 		} catch (cause) {
-			if (request !== querySequence) return;
+			if (seq !== requestSeq) return;
 			error = describe(cause);
 		} finally {
-			if (request === querySequence) {
+			if (seq === requestSeq) {
 				loading = false;
 				loadingMore = false;
 			}
@@ -71,153 +94,234 @@
 
 	function describe(cause: unknown): string {
 		if (cause instanceof ApiError) {
-			if (cause.status === 404) return copy.admin.notConfigured;
-			if (cause.status === 403) return copy.admin.forbiddenBody;
-			return `${cause.code}: ${cause.message}`;
+			if (cause.status === 404) return t('admin.notConfigured');
+			if (cause.status === 403) return t('admin.forbiddenBody');
+			return errorMessage(cause);
 		}
-		return copy.admin.loadFailed;
+		return t('admin.loadFailed');
+	}
+
+	function applyFilter(event: SubmitEvent): void {
+		event.preventDefault();
+		syncUrl();
+		void load(true);
+	}
+
+	function resetFilter(): void {
+		user = '';
+		upstream = '';
+		status = '';
+		syncUrl();
+		void load(true);
 	}
 
 	function askRevoke(binding: AdminBinding): void {
-		target = binding;
-		confirmOpen = true;
+		revokeTarget = binding;
+		revokeOpen = true;
 	}
 
-	async function revoke(): Promise<void> {
-		if (!target || busyId) return;
-		const binding = target;
-		busyId = binding.id;
-		confirmOpen = false;
+	async function confirmRevoke(): Promise<void> {
+		if (!revokeTarget) return;
+		const target = revokeTarget;
+		busyId = target.id;
 		error = '';
-		notice = '';
 		try {
-			await apiDelete(`/api/admin/bindings/${binding.id}`);
+			await apiDelete(`/api/admin/bindings/${target.id}`);
 			items = items.map((item) =>
-				item.id === binding.id ? { ...item, status: 'revoked' } : item
+				item.id === target.id ? { ...item, status: 'revoked' } : item
 			);
-			notice = copy.admin.bindings.revoked;
+			revokeOpen = false;
+			toast.success(t('admin.bindings.revoked'));
 		} catch (cause) {
-			error = `${copy.admin.bindings.revokeFailed}${describe(cause)}`;
+			const msg = describe(cause);
+			error = msg;
+			toast.error(msg);
 		} finally {
 			busyId = '';
-			target = null;
+		}
+	}
+
+	async function runKillswitch(): Promise<void> {
+		killswitchBusy = true;
+		error = '';
+		try {
+			const result = await triggerKillswitch(user.trim() || undefined);
+			killswitchOpen = false;
+			toast.success(
+				t('admin.bindings.killswitchDone', {
+					revoked: result.revoked,
+					queued: result.queued
+				})
+			);
+			await load(true);
+		} catch (cause) {
+			const msg = describe(cause);
+			error = msg;
+			toast.error(msg);
+		} finally {
+			killswitchBusy = false;
 		}
 	}
 </script>
 
-<div>
-	<h2 class="text-lg font-semibold">{copy.admin.bindings.title}</h2>
-	<p class="mt-1 text-sm text-fg-2">{copy.admin.bindings.subtitle}</p>
-</div>
-
-<form
-	class="mt-4 flex flex-wrap items-end gap-3"
-	onsubmit={(event) => {
-		event.preventDefault();
-		void load(true);
-	}}
->
-	<div>
-		<Label class="mb-1.5 block" for="binding-user">{copy.admin.bindings.user}</Label>
-		<Input id="binding-user" class="h-9 w-64 rounded-sm font-mono text-xs" bind:value={filter.user} />
+<div class="space-y-5">
+	<div class="flex flex-wrap items-start justify-between gap-4">
+		<div>
+			<h2 class="text-xl font-semibold tracking-tight text-fg">{t('admin.bindings.title')}</h2>
+			<p class="mt-1 text-sm text-fg-2">{t('admin.bindings.subtitle')}</p>
+		</div>
+		<button
+			type="button"
+			class="btn-danger compact"
+			onclick={() => (killswitchOpen = true)}
+		>
+			<ShieldAlert size={14} aria-hidden="true" />
+			<span>{t('admin.bindings.killswitch')}</span>
+		</button>
 	</div>
-	<div>
-		<Label class="mb-1.5 block" for="binding-connector">{copy.admin.bindings.connector}</Label>
-		<Input id="binding-connector" class="h-9 w-40 rounded-sm" bind:value={filter.connector} />
-	</div>
-	<div>
-		<Label class="mb-1.5 block" for="binding-status">{copy.admin.bindings.status}</Label>
-		<select id="binding-status" class="input h-9" bind:value={filter.status}>
-			<option value="">—</option>
-			{#each statuses as status (status)}
-				<option value={status}>{copy.admin.status[status]}</option>
-			{/each}
-		</select>
-	</div>
-	<Button type="submit">{copy.admin.audit.apply}</Button>
-	<Button
-		variant="outline"
-		type="button"
-		onclick={() => {
-			filter = { user: '', connector: '', status: '' };
-			void load(true);
-		}}>{copy.admin.audit.reset}</Button
-	>
-</form>
 
-{#if notice}
-	<Alert class="mt-4 rounded-md"><AlertDescription>{notice}</AlertDescription></Alert>
-{/if}
-{#if error}
-	<Alert variant="destructive" class="mt-4 rounded-md"><AlertDescription>{error}</AlertDescription></Alert>
-{/if}
-
-{#if loading}
-	<p class="meta mt-6">{copy.admin.loading}</p>
-{:else if items.length === 0}
-	<p class="meta mt-6">{copy.admin.empty}</p>
-{:else}
-	<div class="mt-6 overflow-x-auto rounded-md border border-border">
-		<table class="w-full text-left text-sm">
-			<thead class="border-b border-border bg-surface text-fg-2">
-				<tr>
-					<th class="px-4 py-2 font-medium">{copy.admin.bindings.user}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.bindings.connector}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.bindings.status}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.bindings.lastRefreshed}</th>
-					<th class="px-4 py-2 font-medium">{copy.admin.clients.action}</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each items as binding (binding.id)}
-					<tr class="border-b border-border last:border-0">
-						<td class="px-4 py-3 align-top">
-							<div class="break-all font-mono text-xs">{binding.user_id}</div>
-							<div class="mt-1 break-all font-mono text-xs text-fg-3">{binding.id}</div>
-						</td>
-						<td class="px-4 py-3 align-top">
-							<div>{binding.connector}</div>
-							<div class="mt-1 break-all font-mono text-xs text-fg-3">
-								{binding.upstream_user_id}
-							</div>
-						</td>
-						<td class="px-4 py-3 align-top">
-							{copy.admin.status[binding.status as keyof typeof copy.admin.status] ?? binding.status}
-							{#if binding.last_error_code}
-								<div class="mt-1 text-xs text-fg-3">{binding.last_error_code}</div>
-							{/if}
-						</td>
-						<td class="px-4 py-3 align-top text-xs text-fg-3">
-							{formatTime(binding.last_refreshed_at)}
-						</td>
-						<td class="px-4 py-3 align-top">
-							<Button
-								variant="outline"
-								class="h-8 px-3 text-xs"
-								type="button"
-								disabled={busyId === binding.id || binding.status === 'revoked'}
-								onclick={() => askRevoke(binding)}
-							>
-								{copy.admin.bindings.revoke}
-							</Button>
-						</td>
-					</tr>
+	<form class="surface-card grid gap-3 p-4 sm:grid-cols-4" onsubmit={applyFilter}>
+		<div>
+			<label class="mb-1 block text-xs font-medium text-fg-2" for="bind-user">
+				{t('admin.bindings.userFilter')}
+			</label>
+			<input id="bind-user" class="input font-mono text-xs" bind:value={user} />
+		</div>
+		<div>
+			<label class="mb-1 block text-xs font-medium text-fg-2" for="bind-upstream">
+				{t('admin.bindings.upstreamFilter')}
+			</label>
+			<input id="bind-upstream" class="input" bind:value={upstream} />
+		</div>
+		<div>
+			<label class="mb-1 block text-xs font-medium text-fg-2" for="bind-status">
+				{t('admin.bindings.statusFilter')}
+			</label>
+			<select id="bind-status" class="select" bind:value={status}>
+				<option value="">{t('common.all')}</option>
+				{#each statuses as value (value)}
+					<option {value}>{t(`status.${value}`)}</option>
 				{/each}
-			</tbody>
-		</table>
-	</div>
-	{#if cursor}
-		<div class="auth-actions mt-4">
-			<Button variant="outline" type="button" disabled={loadingMore} onclick={() => load(false)}>
-				{copy.admin.loadMore}
-			</Button>
+			</select>
+		</div>
+		<div class="flex items-end gap-2">
+			<button type="submit" class="btn-primary compact flex-1">
+				{t('common.filter')}
+			</button>
+			<button type="button" class="btn-secondary compact" onclick={resetFilter}>
+				{t('common.reset')}
+			</button>
+		</div>
+	</form>
+
+	{#if error}
+		<div class="banner-error" role="alert">
+			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+			<span>{error}</span>
 		</div>
 	{/if}
-{/if}
 
-<Modal bind:open={confirmOpen} title={copy.admin.bindings.revoke} description={copy.admin.bindings.revokeConfirm}>
-	<div class="flex justify-end gap-2">
-		<Button variant="outline" type="button" onclick={() => (confirmOpen = false)}>{copy.admin.cancel}</Button>
-		<Button type="button" onclick={revoke}>{copy.admin.confirm}</Button>
-	</div>
-</Modal>
+	{#if loading}
+		<div class="space-y-3">
+			{#each [1, 2, 3] as item (item)}
+				<div class="surface-card h-16 animate-pulse bg-surface-2/40"></div>
+			{/each}
+		</div>
+	{:else if items.length === 0}
+		<EmptyState title={t('admin.bindings.empty')} />
+	{:else}
+		<div class="surface-card overflow-x-auto">
+			<table class="w-full border-collapse text-left text-sm">
+				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
+					<tr>
+						<th class="px-4 py-2.5">{t('admin.bindings.upstreamFilter')}</th>
+						<th class="px-4 py-2.5">{t('admin.bindings.userFilter')}</th>
+						<th class="px-4 py-2.5">{t('admin.bindings.upstreamUser')}</th>
+						<th class="px-4 py-2.5">{t('admin.bindings.statusFilter')}</th>
+						<th class="px-4 py-2.5">{t('admin.bindings.updatedAt')}</th>
+						<th class="px-4 py-2.5 text-right">{t('common.revoke')}</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-border/70">
+					{#each items as binding (binding.id)}
+						<tr class="transition-colors hover:bg-hover/40">
+							<td class="px-4 py-3">
+								<span class="font-medium text-fg">{binding.connector}</span>
+								{#if binding.last_error_code}
+									<p class="mt-0.5 font-mono text-[11px] text-danger">
+										{t('admin.bindings.lastError')}: {binding.last_error_code}
+									</p>
+								{/if}
+							</td>
+							<td class="px-4 py-3">
+								<div class="flex items-center gap-1.5 font-mono text-xs text-fg-2">
+									<span>{binding.user_id}</span>
+									<CopyButton value={binding.user_id} />
+								</div>
+							</td>
+							<td class="px-4 py-3 font-mono text-xs text-fg-2">
+								{binding.upstream_user_id ?? t('common.none')}
+							</td>
+							<td class="px-4 py-3">
+								<StatusBadge status={binding.status} />
+							</td>
+							<td class="px-4 py-3 text-xs text-fg-2">
+								{formatTime(binding.updated_at)}
+							</td>
+							<td class="px-4 py-3 text-right">
+								<button
+									type="button"
+									class="btn-danger compact"
+									disabled={busyId === binding.id || binding.status === 'revoked'}
+									onclick={() => askRevoke(binding)}
+								>
+									<Trash2 size={13} aria-hidden="true" />
+									<span>{t('common.revoke')}</span>
+								</button>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		{#if cursor}
+			<div class="flex justify-center">
+				<button
+					type="button"
+					class="btn-secondary compact"
+					disabled={loadingMore}
+					onclick={() => load(false)}
+				>
+					{loadingMore ? t('common.loading') : t('common.loadMore')}
+				</button>
+			</div>
+		{/if}
+	{/if}
+</div>
+
+<ConfirmDialog
+	bind:open={revokeOpen}
+	title={t('common.revoke')}
+	description={revokeTarget ? `${revokeTarget.connector} (${revokeTarget.user_id})` : ''}
+	confirmLabel={t('common.revoke')}
+	danger={true}
+	busy={busyId !== ''}
+	onConfirm={confirmRevoke}
+/>
+
+<ConfirmDialog
+	bind:open={killswitchOpen}
+	title={t('admin.bindings.killswitchTitle')}
+	description={t('admin.bindings.killswitchDesc')}
+	confirmLabel={t('admin.bindings.killswitch')}
+	danger={true}
+	busy={killswitchBusy}
+	onConfirm={runKillswitch}
+>
+	{#snippet extra()}
+		<div class="rounded-lg border border-danger/25 bg-danger/8 px-3 py-2 text-xs text-danger">
+			{killswitchScope}
+		</div>
+	{/snippet}
+</ConfirmDialog>

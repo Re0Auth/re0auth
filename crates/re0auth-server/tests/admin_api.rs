@@ -208,6 +208,18 @@ impl UserRepo for CountingUserRepo {
     async fn count_admins(&self) -> RepoResult<u64> {
         self.inner.users().count_admins().await
     }
+
+    async fn update_display_name(
+        &self,
+        id: &UserId,
+        display_name: &str,
+        now: Unix,
+    ) -> RepoResult<User> {
+        self.inner
+            .users()
+            .update_display_name(id, display_name, now)
+            .await
+    }
 }
 
 #[async_trait::async_trait]
@@ -221,6 +233,10 @@ impl SessionRepo for CountingSessionRepo {
         self.inner.sessions().find_active(id_hash, now).await
     }
 
+    async fn list_active_by_user(&self, user: &UserId, now: Unix) -> RepoResult<Vec<Session>> {
+        self.inner.sessions().list_active_by_user(user, now).await
+    }
+
     async fn touch(&self, id_hash: &[u8], now: Unix, idle_expires_at: Unix) -> RepoResult<()> {
         self.counts.touch.fetch_add(1, Ordering::SeqCst);
         self.inner
@@ -231,6 +247,10 @@ impl SessionRepo for CountingSessionRepo {
 
     async fn revoke(&self, id_hash: &[u8], now: Unix) -> RepoResult<()> {
         self.inner.sessions().revoke(id_hash, now).await
+    }
+
+    async fn revoke_by_id(&self, user: &UserId, id: &re0auth_api::SessionId, now: Unix) -> RepoResult<bool> {
+        self.inner.sessions().revoke_by_id(user, id, now).await
     }
 
     async fn revoke_all(&self, user: &UserId, now: Unix) -> RepoResult<u64> {
@@ -290,6 +310,14 @@ impl Storage for CountingStore {
 
     fn pending_bindings(&self) -> &dyn re0auth_api::ports::PendingBindingRepo {
         self.inner.pending_bindings()
+    }
+
+    fn pending_identities(&self) -> &dyn re0auth_api::ports::PendingIdentityRepo {
+        self.inner.pending_identities()
+    }
+
+    fn upstream_revocations(&self) -> &dyn re0auth_api::ports::UpstreamRevocationOutboxRepo {
+        self.inner.upstream_revocations()
     }
 
     fn approval_tickets(&self) -> &dyn re0auth_api::ports::ApprovalTicketRepo {

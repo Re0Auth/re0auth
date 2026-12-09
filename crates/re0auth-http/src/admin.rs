@@ -169,6 +169,44 @@ fn check_redirect_uris(values: &[String]) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn check_client_metadata(
+    description: Option<&str>,
+    homepage_url: Option<&str>,
+    logo_url: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(desc) = description
+        && desc.chars().count() > 500
+    {
+        return Err(invalid_request(
+            "description must be at most 500 characters",
+            Shape::Problem,
+        ));
+    }
+    for (field, candidate) in [("homepage_url", homepage_url), ("logo_url", logo_url)] {
+        let Some(raw) = candidate else { continue };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() > 2048 {
+            return Err(invalid_request(
+                "client url must be at most 2048 bytes",
+                Shape::Problem,
+            ));
+        }
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|_| invalid_request("client url is invalid", Shape::Problem))?;
+        if parsed.scheme() != "https" || !parsed.has_host() {
+            let _ = field;
+            return Err(invalid_request(
+                "client url must use https with a host",
+                Shape::Problem,
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[utoipa::path(
     get,
     path = "/api/admin/stats",
@@ -227,6 +265,12 @@ pub(crate) async fn list_clients(
 pub(crate) struct CreateClientBody {
     name: String,
     #[serde(default)]
+    description: String,
+    #[serde(default)]
+    homepage_url: String,
+    #[serde(default)]
+    logo_url: String,
+    #[serde(default)]
     redirect_uris: Vec<String>,
     #[serde(default)]
     allowed_scopes: Vec<String>,
@@ -268,12 +312,20 @@ pub(crate) async fn create_client(
         Some(raw) => client_status(raw)?,
     };
     check_redirect_uris(&body.redirect_uris)?;
+    check_client_metadata(
+        Some(&body.description),
+        Some(&body.homepage_url),
+        Some(&body.logo_url),
+    )?;
     let created = service(&state)?
         .create_client(
             context.user.id,
             request_id::of(&headers),
             NewClientInput {
                 name: body.name,
+                description: body.description.trim().to_string(),
+                homepage_url: body.homepage_url.trim().to_string(),
+                logo_url: body.logo_url.trim().to_string(),
                 redirect_uris: body.redirect_uris,
                 allowed_scopes: body.allowed_scopes,
                 raw_access: body.raw_access,
@@ -325,6 +377,12 @@ pub(crate) struct UpdateClientBody {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    homepage_url: Option<String>,
+    #[serde(default)]
+    logo_url: Option<String>,
+    #[serde(default)]
     redirect_uris: Option<Vec<String>>,
     #[serde(default)]
     allowed_scopes: Option<Vec<String>>,
@@ -372,12 +430,20 @@ pub(crate) async fn update_client(
     if let Some(uris) = &body.redirect_uris {
         check_redirect_uris(uris)?;
     }
+    check_client_metadata(
+        body.description.as_deref(),
+        body.homepage_url.as_deref(),
+        body.logo_url.as_deref(),
+    )?;
     let view = service(&state)?
         .update_client(
             context.user.id,
             &id,
             ClientPatch {
                 name: body.name,
+                description: body.description.map(|s| s.trim().to_string()),
+                homepage_url: body.homepage_url.map(|s| s.trim().to_string()),
+                logo_url: body.logo_url.map(|s| s.trim().to_string()),
                 redirect_uris: body.redirect_uris,
                 allowed_scopes: body.allowed_scopes,
                 raw_access: body.raw_access,

@@ -92,8 +92,6 @@ test.afterAll(async () => {
 	const child = server;
 	server = undefined;
 	if (child && child.exitCode === null) {
-		// Wait for the process to release the SQLite file; Windows keeps the
-		// handle open for a moment after the kill signal.
 		await new Promise<void>((resolve) => {
 			child.once('exit', () => resolve());
 			child.kill();
@@ -108,33 +106,39 @@ test.afterAll(async () => {
 
 test.describe.configure({ mode: 'serial' });
 
-test('the console creates a client, shows the secret once, and lists the audit trail', async ({
+test('the console creates a client with metadata & scopes, shows secret once, and navigates all sections', async ({
 	page,
 	context
 }) => {
 	await context.addCookies([
 		{ name: 're0auth_session', value: sessionCookie, url: APP },
-		{ name: 're0auth_csrf', value: csrfToken, url: APP }
+		{ name: 're0auth_csrf', value: csrfToken, url: APP },
+		{ name: 're0auth_lang', value: 'zh-CN', url: APP }
 	]);
 
+	await page.goto(`${APP}/admin`);
+	await expect(page.getByRole('heading', { name: '系统管理概览' })).toBeVisible();
+
 	await page.goto(`${APP}/admin/clients`);
-	await expect(page.getByRole('heading', { name: '客户端' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'OAuth 客户端管理' })).toBeVisible();
 
 	await page.getByRole('button', { name: '新建客户端' }).click();
 	await page.locator('#client-name').fill('控制台客户端');
+	await page.locator('#client-desc').fill('管理台测试应用');
+	await page.locator('#client-homepage').fill('https://console.example');
 	await page.locator('#client-redirects').fill('https://console.example/callback');
-	await page.locator('#client-scopes').fill('openid\nprofile');
-	// Only a confidential client gets a secret; the dialog below proves it is
-	// shown once rather than merely stored.
-	await page.getByLabel('机密客户端（签发 secret）').check();
+	// `openid` is pre-selected; add `profile` via the interactive scope picker.
+	await page.getByRole('button', { name: 'profile', exact: true }).click();
+	await page.getByLabel('机密客户端（颁发客户端密钥）').check();
 	await page.getByRole('button', { name: '保存' }).click();
 
 	// The secret is minted once; the dialog is the only place it appears.
-	await expect(page.getByRole('heading', { name: '请现在保存 secret' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '请立即保存客户端密钥' })).toBeVisible();
 	const secret = await page.locator('dialog code').innerText();
 	expect(secret.length).toBeGreaterThan(20);
 	await page.getByRole('button', { name: '关闭' }).click();
 	await expect(page.getByText('控制台客户端')).toBeVisible();
+	await expect(page.getByText('管理台测试应用')).toBeVisible();
 
 	// Editing goes through PATCH with the CSRF header the SPA reads from its cookie.
 	await page.getByRole('button', { name: '编辑' }).first().click();
@@ -142,25 +146,31 @@ test('the console creates a client, shows the secret once, and lists the audit t
 	await page.getByRole('button', { name: '保存' }).click();
 	await expect(page.getByText('控制台客户端改')).toBeVisible();
 
+	// Users list enforces self-guard so an admin cannot lock themselves out.
 	await page.goto(`${APP}/admin/users`);
-	await expect(page.getByRole('heading', { name: '用户' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '用户管理' })).toBeVisible();
 	await expect(page.getByText('Admin')).toBeVisible();
+	await expect(page.getByText('当前登录')).toBeVisible();
+	await expect(page.getByRole('button', { name: '封禁' }).first()).toBeDisabled();
 
 	await page.goto(`${APP}/admin/audit`);
-	await expect(page.getByRole('heading', { name: '审计' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '系统安全审计' })).toBeVisible();
 	await expect(page.getByText('client_created')).toBeVisible();
 
 	await page.goto(`${APP}/admin/bindings`);
-	await expect(page.getByRole('heading', { name: '绑定' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '上游绑定巡检' })).toBeVisible();
+	await expect(page.getByRole('button', { name: /全局熔断/ })).toBeVisible();
 
 	await page.goto(`${APP}/admin/connectors`);
-	await expect(page.getByRole('heading', { name: '连接器' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '已配置上游连接器' })).toBeVisible();
 });
 
 test('without a session the console asks for a login instead of rendering data', async ({
-	page
+	page,
+	context
 }) => {
+	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	await page.goto(`${APP}/admin/clients`);
-	await expect(page.getByRole('button', { name: '去登录' })).toBeVisible();
-	await expect(page.getByRole('heading', { name: '客户端' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: '管理员登录' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'OAuth 客户端管理' })).toHaveCount(0);
 });

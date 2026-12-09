@@ -36,6 +36,8 @@ mod grace {
     pub const LOGIN_TRANSACTIONS: Unix = DAY;
     pub const APPROVAL_TICKETS: Unix = DAY;
     pub const PENDING_AUTHORIZATIONS: Unix = DAY;
+    pub const PENDING_BINDINGS: Unix = DAY;
+    pub const PENDING_IDENTITIES: Unix = DAY;
     pub const DEVICE_ATTEMPTS: Unix = DAY;
     /// Reuse detection: a rotated token must stay comparable for a month.
     pub const REFRESH_TOKENS: Unix = 30 * DAY;
@@ -131,6 +133,20 @@ impl ScheduledTask for HousekeepingSweepJob {
             storage
                 .pending_authorizations()
                 .purge_expired(before(grace::PENDING_AUTHORIZATIONS))
+                .await,
+        );
+        sweep.add(
+            "pending_bindings",
+            storage
+                .pending_bindings()
+                .purge_expired(before(grace::PENDING_BINDINGS))
+                .await,
+        );
+        sweep.add(
+            "pending_identities",
+            storage
+                .pending_identities()
+                .purge_expired(before(grace::PENDING_IDENTITIES))
                 .await,
         );
         sweep.add(

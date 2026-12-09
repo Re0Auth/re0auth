@@ -32,7 +32,7 @@ use re0auth_api::{BindingId, Clock, Random, Unix, UserId};
 use re0auth_domain::gateway;
 use re0auth_domain::pkce;
 
-use crate::auth::{AuthError, BindingRevocationSummary, FailedRevocation};
+use crate::auth::{AuthError, BindingRevocationSummary};
 use crate::credentials::StoredCredential;
 use crate::gateway::connector_id_for_name;
 use crate::return_to;
@@ -89,6 +89,8 @@ pub enum BindingError {
     TokenNotSupported,
     #[error("the token is empty or malformed")]
     InvalidToken,
+    #[error("invalid request: {0}")]
+    InvalidRequest(&'static str),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -111,13 +113,13 @@ impl From<UpstreamError> for BindingError {
 
 /// Starts and completes binding flows.
 pub struct BindingService {
-    storage: Arc<dyn Storage>,
+    pub(crate) storage: Arc<dyn Storage>,
     connectors: Arc<dyn ConnectorRegistry>,
-    auth: Arc<dyn ConnectorAuth>,
-    sealer: Arc<dyn SecretSealer>,
-    clock: Arc<dyn Clock>,
+    pub(crate) auth: Arc<dyn ConnectorAuth>,
+    pub(crate) sealer: Arc<dyn SecretSealer>,
+    pub(crate) clock: Arc<dyn Clock>,
     random: Arc<dyn Random>,
-    cache: Arc<dyn Cache>,
+    pub(crate) cache: Arc<dyn Cache>,
     redirect_uri: String,
     /// Upstreams whose connector declares OAuth, so a flow can be redeemed.
     ///
@@ -138,6 +140,8 @@ pub struct BindableUpstream {
     pub oauth: bool,
     /// Whether a pasted token can be verified against a userinfo endpoint.
     pub token: bool,
+    /// Optional guide shown alongside the pasted-token input.
+    pub token_guide: Option<String>,
 }
 
 impl BindingService {
@@ -368,14 +372,36 @@ impl BindingService {
         let existing = self
             .storage
             .bindings()
-            .find(&user_id, &upstream_id)
+            .find_by_upstream_user(&user_id, &upstream_id, &exchanged.subject)
             .await
             .map_err(|error| BindingError::Internal(error.to_string()))?;
+
+        let existing_for_upstream = if existing.is_some() {
+            Vec::new()
+        } else {
+            self.storage
+                .bindings()
+                .list_by_user(&user_id)
+                .await
+                .map_err(|error| BindingError::Internal(error.to_string()))?
+        };
+        let has_other_active = existing_for_upstream.iter().any(|candidate| {
+            candidate.upstream_id == upstream_id && candidate.status != BindingStatus::Revoked
+        });
 
         let rebound = existing
             .as_ref()
             .is_some_and(|binding| binding.status != BindingStatus::Revoked);
         let id = existing.as_ref().map_or_else(BindingId::new, |b| b.id);
+        let is_default = existing
+            .as_ref()
+            .filter(|binding| binding.status != BindingStatus::Revoked)
+            .map_or(!has_other_active, |binding| binding.is_default);
+        let account_label = existing
+            .as_ref()
+            .filter(|binding| binding.status != BindingStatus::Revoked)
+            .map(|binding| binding.account_label.clone())
+            .unwrap_or_default();
         let stored_credential = StoredCredential::from_exchange(&exchanged, now);
 
         let binding = Binding {
@@ -388,6 +414,9 @@ impl BindingService {
             // than being derived here: there is nothing local to derive it from,
             // and the gateway addresses every read by this value.
             upstream_user_id: exchanged.subject,
+            upstream_display_name: exchanged.display_name.unwrap_or_default(),
+            account_label,
+            is_default,
             status: BindingStatus::Active,
             created_at: existing.as_ref().map_or(now, |b| b.created_at),
             updated_at: now,
@@ -436,11 +465,38 @@ impl BindingService {
         })
     }
 
-    async fn lookup(&self, upstream_id: &str) -> Result<ConnectorEndpoint, BindingError> {
+    pub(crate) async fn lookup(&self, upstream_id: &str) -> Result<ConnectorEndpoint, BindingError> {
         self.connectors
             .resolve(&connector_id_for_name(upstream_id))
             .await
             .map_err(|_| BindingError::UnknownConnector)
+    }
+
+    /// Updates a binding's user-chosen label and/or default flag (G03).
+    pub async fn update_meta(
+        &self,
+        user: UserId,
+        id: BindingId,
+        account_label: Option<String>,
+        set_default: bool,
+    ) -> Result<Binding, BindingError> {
+        let trimmed_label = account_label.as_deref().map(str::trim);
+        if let Some(label) = trimmed_label
+            && label.chars().count() > 64
+        {
+            return Err(BindingError::InvalidRequest(
+                "account_label must be at most 64 characters",
+            ));
+        }
+        let now = self.clock.now();
+        self.storage
+            .bindings()
+            .update_meta(&user, &id, trimmed_label, set_default, now)
+            .await
+            .map_err(|error| match error {
+                RepoError::NotFound => BindingError::FlowNotValid,
+                other => BindingError::Internal(other.to_string()),
+            })
     }
 
     /// Captures what a revocation is about to destroy.
@@ -604,86 +660,6 @@ impl BindingService {
         }
         self.cascade_revoke_bindings(all, actor, correlation_id)
             .await
-    }
-
-    /// The one cascade loop: upstream first, keep the row when it refuses.
-    async fn cascade_revoke_bindings(
-        &self,
-        bindings: Vec<Binding>,
-        actor: UserId,
-        correlation_id: Option<&str>,
-    ) -> Result<BindingRevocationSummary, AuthError> {
-        let now = self.clock.now();
-        let mut revoked = 0u64;
-        let mut revoked_ids = Vec::new();
-        let mut failed = Vec::new();
-        for binding in bindings {
-            if binding.status == BindingStatus::Revoked {
-                continue;
-            }
-            if self.upstream_refuses(&binding).await {
-                failed.push(FailedRevocation {
-                    id: binding.id.0.to_string(),
-                    upstream: binding.upstream_id.clone(),
-                    reason: "upstream_unavailable",
-                });
-                continue;
-            }
-            let fact = SecurityFact::new(
-                AuditAction::BindingRevoked,
-                now,
-                format!("binding:{}", binding.id.0),
-            )
-            .actor(actor)
-            .with_request_id(correlation_id);
-            match self
-                .storage
-                .bindings()
-                .revoke(&binding.id, &fact, now)
-                .await
-            {
-                Ok(()) => {
-                    // INV-CACHE-02: 本地已生效，扫缓存不能被后面的错误跳过。
-                    revoked_ids.push(binding.id);
-                    revoked += 1;
-                }
-                Err(RepoError::NotFound) => {}
-                Err(error) => {
-                    // One local failure must not lose the rest of the batch;
-                    // the caller gets this entry in `failed`.
-                    tracing::warn!(
-                        binding = %binding.id.0,
-                        error = %error,
-                        "cascade revoke failed locally"
-                    );
-                    failed.push(FailedRevocation {
-                        id: binding.id.0.to_string(),
-                        upstream: binding.upstream_id.clone(),
-                        reason: "local_storage_error",
-                    });
-                }
-            }
-        }
-        self.cache.invalidate_bindings(&revoked_ids).await;
-        Ok(BindingRevocationSummary { revoked, failed })
-    }
-
-    /// True only when the upstream is reachable and refused the revocation.
-    ///
-    /// A missing connector or an unreadable credential is not a refusal: there
-    /// is nothing to notify, so the local revoke may proceed.
-    async fn upstream_refuses(&self, binding: &Binding) -> bool {
-        let Ok(Some(credential)) = self.capture_credential(&binding.id).await else {
-            return false;
-        };
-        match self.lookup(&binding.upstream_id).await {
-            Ok(endpoint) => self
-                .auth
-                .revoke_token(&endpoint, &credential)
-                .await
-                .is_err(),
-            Err(_) => false,
-        }
     }
 
     async fn capture_credential(

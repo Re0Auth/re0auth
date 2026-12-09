@@ -6,7 +6,5 @@
 </script>
 
 <SiteLayout>
-	<div class="rounded-md border border-border bg-surface p-6 sm:p-8">
-		{@render children()}
-	</div>
+	{@render children()}
 </SiteLayout>

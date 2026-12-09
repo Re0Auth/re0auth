@@ -54,6 +54,7 @@ pub(crate) struct BindableUpstreamView {
     pub(crate) display_name: String,
     pub(crate) oauth: bool,
     pub(crate) token: bool,
+    pub(crate) token_guide: Option<String>,
 }
 
 /// Creates a binding flow and returns where to send the browser.
@@ -205,6 +206,7 @@ pub(crate) async fn upstreams(
                     display_name: upstream.display_name.clone(),
                     oauth: upstream.oauth,
                     token: upstream.token,
+                    token_guide: upstream.token_guide.clone(),
                 })
                 .collect(),
         })
@@ -250,10 +252,34 @@ pub(crate) async fn complete(
     // must not let its starter claim an account the victim authorized.
     let SessionPrincipal(context) = session_principal(&state, &headers).await?;
 
-    let done = binding
-        .complete(context.user.id, state_value, code)
-        .await
-        .map_err(binding_error)?;
+    let done = match binding.complete(context.user.id, state_value, code).await {
+        Ok(done) => done,
+        Err(
+            err @ (BindingError::FlowNotValid
+            | BindingError::UpstreamRejected(_)
+            | BindingError::InsufficientScope
+            | BindingError::UpstreamUnavailable(_)),
+        ) => {
+            let code = match err {
+                BindingError::FlowNotValid => "flow_not_valid",
+                BindingError::UpstreamRejected(_) => "upstream_rejected",
+                BindingError::InsufficientScope => "insufficient_scope",
+                BindingError::UpstreamUnavailable(_) => "upstream_unavailable",
+                _ => "binding_failed",
+            };
+            return Ok(no_store(
+                (
+                    StatusCode::FOUND,
+                    [(
+                        axum::http::header::LOCATION,
+                        format!("/account?tab=bindings&bind_error={code}"),
+                    )],
+                )
+                    .into_response(),
+            ));
+        }
+        Err(other) => return Err(binding_error(other)),
+    };
     Ok(no_store(
         Redirect::to(&re0auth_app::return_to::or_fallback(&done.return_to)).into_response(),
     ))
@@ -279,6 +305,80 @@ pub(crate) async fn bindings(
         .await
         .map_err(auth_error)?;
     Ok(no_store(Json(views).into_response()))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub(crate) struct UpdateBindingBody {
+    #[serde(default)]
+    account_label: Option<String>,
+    #[serde(default)]
+    is_default: Option<bool>,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/me/bindings/{id}",
+    tag = "bindings",
+    security(("session" = [])),
+    params(
+        ("id" = String, Path, description = "The binding to update."),
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from GET /api/me.")
+    ),
+    request_body = UpdateBindingBody,
+    responses(
+        (status = 200, body = re0auth_app::auth::BindingView),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 404, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn update_binding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    SessionPrincipal(context): SessionPrincipal,
+    Json(body): Json<UpdateBindingBody>,
+) -> Result<Response, ApiError> {
+    require_csrf(&state, &context, &headers)?;
+    let binding_id = Uuid::parse_str(&id)
+        .map(BindingId)
+        .map_err(|_| auth_error(AuthError::InvalidRequest("invalid binding id")))?;
+    let Some(binding) = state.binding.as_ref() else {
+        return Err(not_configured());
+    };
+    let updated = binding
+        .update_meta(
+            context.user.id,
+            binding_id,
+            body.account_label,
+            body.is_default.unwrap_or(false),
+        )
+        .await
+        .map_err(|error| match error {
+            BindingError::FlowNotValid => auth_error(AuthError::NotFound),
+            other => binding_error(other),
+        })?;
+    Ok(no_store(
+        Json(re0auth_app::auth::BindingView {
+            id: updated.id.0.to_string(),
+            connector: updated.upstream_id,
+            upstream_user_id: updated.upstream_user_id,
+            upstream_display_name: updated.upstream_display_name,
+            account_label: updated.account_label,
+            is_default: updated.is_default,
+            status: match updated.status {
+                re0auth_api::ports::BindingStatus::Pending => "pending",
+                re0auth_api::ports::BindingStatus::Active => "active",
+                re0auth_api::ports::BindingStatus::NeedsReauth => "needs_reauth",
+                re0auth_api::ports::BindingStatus::Revoked => "revoked",
+            },
+            created_at: updated.created_at,
+            updated_at: updated.updated_at,
+            last_refreshed_at: updated.last_refreshed_at,
+            last_error_code: updated.last_error_code,
+        })
+        .into_response(),
+    ))
 }
 
 #[utoipa::path(
@@ -328,7 +428,9 @@ pub(crate) async fn revoke_binding(
                 .revoke_binding(context.user.id, binding_id, request_id::of(&headers))
                 .await
                 .map_err(auth_error)?,
+            queued: 0,
             failed: Vec::new(),
+            promoted_default_id: None,
         },
     };
     Ok(no_store(Json(summary).into_response()))
@@ -396,6 +498,7 @@ fn binding_error(error: BindingError) -> ApiError {
         BindingError::InvalidToken => {
             invalid_request("the token is empty or malformed", Shape::Problem)
         }
+        BindingError::InvalidRequest(message) => invalid_request(message, Shape::Problem),
         BindingError::UpstreamRejected(_) | BindingError::InsufficientScope => {
             invalid_request("the upstream refused the authorization", Shape::Problem)
         }

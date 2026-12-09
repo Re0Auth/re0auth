@@ -52,6 +52,9 @@ pub struct Page<T> {
 pub struct AdminClientView {
     pub id: String,
     pub name: String,
+    pub description: String,
+    pub homepage_url: String,
+    pub logo_url: String,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
     pub raw_access: bool,
@@ -147,6 +150,9 @@ pub struct AdminAuditView {
 /// What `POST /clients` accepts.
 pub struct NewClientInput {
     pub name: String,
+    pub description: String,
+    pub homepage_url: String,
+    pub logo_url: String,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
     pub raw_access: bool,
@@ -159,6 +165,9 @@ pub struct NewClientInput {
 #[derive(Clone, Debug, Default)]
 pub struct ClientPatch {
     pub name: Option<String>,
+    pub description: Option<String>,
+    pub homepage_url: Option<String>,
+    pub logo_url: Option<String>,
     pub redirect_uris: Option<Vec<String>>,
     pub allowed_scopes: Option<Vec<String>>,
     pub raw_access: Option<bool>,
@@ -262,6 +271,9 @@ impl AdminService {
             correlation_id,
             NewClient {
                 name: &input.name,
+                description: &input.description,
+                homepage_url: &input.homepage_url,
+                logo_url: &input.logo_url,
                 redirect_uris: input.redirect_uris,
                 allowed_scopes: input.allowed_scopes,
                 raw_access: input.raw_access,
@@ -300,6 +312,15 @@ impl AdminService {
                 return Err(AdminError::InvalidRequest("name is required"));
             }
             client.name = name;
+        }
+        if let Some(description) = patch.description {
+            client.description = description;
+        }
+        if let Some(homepage_url) = patch.homepage_url {
+            client.homepage_url = homepage_url;
+        }
+        if let Some(logo_url) = patch.logo_url {
+            client.logo_url = logo_url;
         }
         if let Some(uris) = patch.redirect_uris {
             client.redirect_uris = uris;
@@ -904,6 +925,9 @@ fn client_view(client: Client) -> AdminClientView {
     AdminClientView {
         id: client.id.0.to_string(),
         name: client.name,
+        description: client.description,
+        homepage_url: client.homepage_url,
+        logo_url: client.logo_url,
         redirect_uris: client.redirect_uris,
         allowed_scopes: client.allowed_scopes,
         raw_access: client.raw_access,

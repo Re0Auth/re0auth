@@ -121,6 +121,8 @@ async fn attach_directly(store: &MemoryStore, user: UserId, issuer: &str, subjec
             &Identity {
                 id: IdentityId::new(),
                 user_id: user,
+                provider: "test".to_string(),
+                display_label: String::new(),
                 issuer: issuer.to_string(),
                 subject: subject.to_string(),
                 created_at: NOW,

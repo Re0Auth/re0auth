@@ -119,6 +119,11 @@ impl OAuthService {
         self
     }
 
+    #[must_use]
+    pub fn binding_hints(&self) -> &dyn BindingHints {
+        self.hints.as_ref()
+    }
+
     /// Verifies the presented secret against the registered one (ADR-0030).
     ///
     /// A public client (`secret_hash == None`) must present **no** secret. If it
@@ -298,6 +303,9 @@ impl OAuthService {
             request_id: request.id.0.to_string(),
             client_id: request.client_id.0.to_string(),
             client_name: client.name,
+            client_description: client.description,
+            client_homepage_url: client.homepage_url,
+            client_logo_url: client.logo_url,
             redirect_uri: request.redirect_uri,
             scopes: request.scopes,
             expires_at: request.expires_at,

@@ -69,6 +69,9 @@ pub struct PendingConsentView {
     pub request_id: String,
     pub client_id: String,
     pub client_name: String,
+    pub client_description: String,
+    pub client_homepage_url: String,
+    pub client_logo_url: String,
     pub redirect_uri: String,
     pub scopes: Vec<String>,
     pub expires_at: Unix,
@@ -86,9 +89,13 @@ pub struct PendingConsentView {
 /// depend on utoipa, so the schema needs a local copy. The unit test below pins
 /// the two to the same serialised shape.
 #[derive(serde::Serialize, utoipa::ToSchema)]
-pub(crate) struct MissingBindingShape {
-    pub(crate) upstream_id: String,
-    pub(crate) scopes: Vec<String>,
+pub struct MissingBindingShape {
+    pub upstream_id: String,
+    pub display_name: String,
+    pub oauth: bool,
+    pub token: bool,
+    pub token_guide: Option<String>,
+    pub scopes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, utoipa::ToSchema)]

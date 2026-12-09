@@ -65,6 +65,8 @@ fn session(user: UserId, hash: u8, created: Unix, idle: Unix, absolute: Unix) ->
         id_hash: vec![hash; 32],
         user_id: user,
         csrf_hash: vec![hash.wrapping_add(1); 32],
+        user_agent: "ContractBrowser/1.0".to_string(),
+        ip_prefix: "127.0.0.x".to_string(),
         created_at: created,
         last_seen_at: created,
         idle_expires_at: idle,
@@ -139,6 +141,9 @@ fn client(now: Unix) -> Client {
     Client {
         id: ClientId::new(),
         name: "contract-client".to_string(),
+        description: "Contract test client".to_string(),
+        homepage_url: "https://client.example".to_string(),
+        logo_url: String::new(),
         redirect_uris: vec!["https://client.example/callback".to_string()],
         allowed_scopes: vec!["openid".to_string(), "phigros.stats.read".to_string()],
         raw_access: false,
@@ -155,6 +160,9 @@ pub(super) fn binding(user: UserId, id: BindingId, status: BindingStatus, now: U
         user_id: user,
         upstream_id: "phigros".to_string(),
         upstream_user_id: "upstream-user".to_string(),
+        upstream_display_name: "PlayerOne".to_string(),
+        account_label: String::new(),
+        is_default: status != BindingStatus::Revoked,
         status,
         created_at: now,
         updated_at: now,
@@ -223,13 +231,33 @@ pub async fn session_contract<S: Storage>(store: &S) {
     let third = session(user.id, 12, now, 2_000, 5_000);
     store.sessions().create(&second).await.expect("second");
     store.sessions().create(&third).await.expect("third");
+    let active_list = store
+        .sessions()
+        .list_active_by_user(&user.id, 1_500)
+        .await
+        .expect("list active sessions");
+    assert_eq!(active_list.len(), 2);
+    assert!(
+        store
+            .sessions()
+            .revoke_by_id(&user.id, &second.id, 2_350)
+            .await
+            .expect("revoke by id")
+    );
+    assert!(
+        !store
+            .sessions()
+            .revoke_by_id(&UserId::new(), &third.id, 2_350)
+            .await
+            .expect("other user cannot revoke session")
+    );
     assert_eq!(
         store
             .sessions()
             .revoke_all(&user.id, 2_400)
             .await
             .expect("revoke all"),
-        2
+        1
     );
 
     let idle_expired = session(user.id, 13, now, 1_100, 5_000);
@@ -1378,9 +1406,61 @@ pub async fn storage_contract_suite<S: Storage>(store: &S) {
     device_code_contract(store).await;
     device_attempt_contract(store).await;
     binding_contract(store).await;
+    pending_identity_contract(store).await;
     client_contract(store).await;
     access_token_contract(store).await;
     connector_contract(store).await;
     audit_contract(store).await;
     admin_query_contract(store).await;
+}
+
+pub async fn pending_identity_contract<S: Storage>(store: &S) {
+    use re0auth_api::ports::PendingIdentity;
+
+    let now = 2_000;
+    let pending = PendingIdentity {
+        ticket_hash: vec![42; 32],
+        provider: "github".to_string(),
+        issuer: "https://github.com".to_string(),
+        subject: "gh-user-1".to_string(),
+        display_name: "Octocat".to_string(),
+        return_to: "/account".to_string(),
+        created_at: now,
+        expires_at: now + 600,
+        consumed_at: None,
+    };
+    store
+        .pending_identities()
+        .insert(&pending)
+        .await
+        .expect("insert pending identity");
+    assert_eq!(
+        store
+            .pending_identities()
+            .find_active(&pending.ticket_hash, now + 10)
+            .await
+            .expect("find active"),
+        Some(pending.clone())
+    );
+    let consumed = store
+        .pending_identities()
+        .consume(&pending.ticket_hash, now + 20)
+        .await
+        .expect("consume pending identity");
+    assert_eq!(consumed.subject, "gh-user-1");
+    assert!(matches!(
+        store
+            .pending_identities()
+            .consume(&pending.ticket_hash, now + 30)
+            .await,
+        Err(RepoError::AlreadyConsumed)
+    ));
+    assert!(
+        store
+            .pending_identities()
+            .purge_expired(now + 1_000)
+            .await
+            .expect("purge")
+            >= 1
+    );
 }

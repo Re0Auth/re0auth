@@ -28,6 +28,9 @@ async fn admin_creates_user_client_and_session() {
         None,
         NewClient {
             name: "Test client",
+            description: "",
+            homepage_url: "",
+            logo_url: "",
             redirect_uris: vec!["https://client.example/callback".to_string()],
             allowed_scopes: vec!["openid".to_string(), "profile".to_string()],
             raw_access: false,
@@ -98,6 +101,9 @@ async fn admin_rotates_secrets_changes_roles_and_revokes_tokens() {
         None,
         NewClient {
             name: "Clients",
+            description: "",
+            homepage_url: "",
+            logo_url: "",
             redirect_uris: vec!["https://client.example/callback".to_string()],
             allowed_scopes: vec!["openid".to_string()],
             raw_access: false,

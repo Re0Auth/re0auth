@@ -202,6 +202,145 @@
         }
       }
     },
+    "/api/onboarding": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "onboarding_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/onboarding/complete": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "onboarding_complete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteOnboardingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingOutcomeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/onboarding/claim": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "onboarding_claim",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingOutcomeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/onboarding/cancel": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "onboarding_cancel",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
     "/api/me": {
       "get": {
         "tags": [
@@ -267,6 +406,251 @@
           },
           "409": {
             "description": "bindings_not_revocable: an upstream refused, so deleting now would leave a live credential behind.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "update_me",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeUserView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/me/sessions": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "list_sessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/me/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The session id to revoke.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The session has been revoked."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/me/activity": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "list_activity",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum events to return (default 50, max 100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityItemView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/me/catalog": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "me_catalog",
+        "responses": {
+          "200": {
+            "description": "Session-accessible connector and scope metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "401": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1017,6 +1401,85 @@
             "session": []
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "bindings"
+        ],
+        "operationId": "update_binding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The binding to update.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBindingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/.well-known/openid-configuration": {
@@ -1575,6 +2038,114 @@
             }
           }
         }
+      }
+    },
+    "/api/device/pending": {
+      "get": {
+        "tags": [
+          "device"
+        ],
+        "operationId": "device_pending",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "query",
+            "description": "User code shown on the device.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingDeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/device/decide": {
+      "post": {
+        "tags": [
+          "device"
+        ],
+        "operationId": "device_decide",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from GET /api/me.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceDecideBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/device/start": {
@@ -3178,6 +3749,45 @@
   },
   "components": {
     "schemas": {
+      "ActivityItemView": {
+        "type": "object",
+        "description": "One user-scoped security/activity event shown in the account portal.",
+        "required": [
+          "id",
+          "action",
+          "occurred_at",
+          "target",
+          "outcome",
+          "detail"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
       "AdminAuditView": {
         "type": "object",
         "required": [
@@ -3291,6 +3901,9 @@
         "required": [
           "id",
           "name",
+          "description",
+          "homepage_url",
+          "logo_url",
           "redirect_uris",
           "allowed_scopes",
           "raw_access",
@@ -3310,11 +3923,20 @@
             "type": "integer",
             "format": "int64"
           },
+          "description": {
+            "type": "string"
+          },
           "has_secret": {
             "type": "boolean",
             "description": "Whether a secret is set. The secret itself is never readable here."
           },
+          "homepage_url": {
+            "type": "string"
+          },
           "id": {
+            "type": "string"
+          },
+          "logo_url": {
             "type": "string"
           },
           "name": {
@@ -3646,6 +4268,12 @@
           },
           "token": {
             "type": "boolean"
+          },
+          "token_guide": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -3666,9 +4294,10 @@
       },
       "BindingRevocationSummary": {
         "type": "object",
-        "description": "The outcome of the binding killswitch.\n\nA summary rather than a bare count so that adding an upstream revocation\nstep later does not change the wire contract — but it carries no `failed`\nlist today, because the local store commits in one transaction and cannot\nproduce a partial success.",
+        "description": "The outcome of the binding killswitch.",
         "required": [
           "revoked",
+          "queued",
           "failed"
         ],
         "properties": {
@@ -3676,8 +4305,18 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/FailedRevocation"
-            },
-            "description": "Bindings the cascade left alone because the upstream would not confirm.\n\nA cascade keeps the credential when the upstream cannot be reached\n(F-6): the credential is the only way to retry, and deleting it would\nhide a token that is still alive upstream. The list makes that visible\ninstead of reporting a clean sweep."
+            }
+          },
+          "promoted_default_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "revoked": {
             "type": "integer",
@@ -3692,11 +4331,18 @@
         "required": [
           "id",
           "connector",
+          "upstream_user_id",
+          "upstream_display_name",
+          "account_label",
+          "is_default",
           "status",
           "created_at",
           "updated_at"
         ],
         "properties": {
+          "account_label": {
+            "type": "string"
+          },
           "connector": {
             "type": "string"
           },
@@ -3706,6 +4352,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
           },
           "last_error_code": {
             "type": [
@@ -3727,6 +4376,12 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          },
+          "upstream_display_name": {
+            "type": "string"
+          },
+          "upstream_user_id": {
+            "type": "string"
           }
         }
       },
@@ -3940,6 +4595,17 @@
           }
         }
       },
+      "CompleteOnboardingBody": {
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          }
+        }
+      },
       "ConsentBody": {
         "type": "object",
         "required": [
@@ -3987,6 +4653,15 @@
           },
           "confidential": {
             "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "homepage_url": {
+            "type": "string"
+          },
+          "logo_url": {
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -4083,6 +4758,21 @@
           }
         }
       },
+      "DeviceDecideBody": {
+        "type": "object",
+        "required": [
+          "user_code",
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/DeviceDecisionKind"
+          },
+          "user_code": {
+            "type": "string"
+          }
+        }
+      },
       "DeviceDecisionForm": {
         "type": "object",
         "properties": {
@@ -4093,6 +4783,13 @@
             ]
           }
         }
+      },
+      "DeviceDecisionKind": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "deny"
+        ]
       },
       "DiscoveryDocument": {
         "type": "object",
@@ -4726,15 +5423,23 @@
         "description": "One login method as the account page sees it.",
         "required": [
           "id",
+          "provider",
+          "display_label",
           "issuer"
         ],
         "properties": {
+          "display_label": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
           "issuer": {
             "type": "string",
             "description": "The IdP issuer. Shown instead of the subject, which never leaves the server."
+          },
+          "provider": {
+            "type": "string"
           }
         }
       },
@@ -5848,14 +6553,32 @@
         "description": "A schema twin of `re0auth_api::ports::MissingBinding`.\n\nThe port type lives in the published `re0auth-api` crate, which must not\ndepend on utoipa, so the schema needs a local copy. The unit test below pins\nthe two to the same serialised shape.",
         "required": [
           "upstream_id",
+          "display_name",
+          "oauth",
+          "token",
           "scopes"
         ],
         "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "oauth": {
+            "type": "boolean"
+          },
           "scopes": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "token": {
+            "type": "boolean"
+          },
+          "token_guide": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "upstream_id": {
             "type": "string"
@@ -5874,6 +6597,42 @@
             "type": "string"
           },
           "error_description": {
+            "type": "string"
+          }
+        }
+      },
+      "OnboardingOutcomeView": {
+        "type": "object",
+        "required": [
+          "redirect_to"
+        ],
+        "properties": {
+          "redirect_to": {
+            "type": "string"
+          }
+        }
+      },
+      "OnboardingView": {
+        "type": "object",
+        "description": "Public preview of a pending external identity waiting on `/onboarding`.",
+        "required": [
+          "provider",
+          "display_name",
+          "return_to",
+          "expires_at"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "return_to": {
             "type": "string"
           }
         }
@@ -6055,6 +6814,9 @@
               "required": [
                 "id",
                 "name",
+                "description",
+                "homepage_url",
+                "logo_url",
                 "redirect_uris",
                 "allowed_scopes",
                 "raw_access",
@@ -6074,11 +6836,20 @@
                   "type": "integer",
                   "format": "int64"
                 },
+                "description": {
+                  "type": "string"
+                },
                 "has_secret": {
                   "type": "boolean",
                   "description": "Whether a secret is set. The secret itself is never readable here."
                 },
+                "homepage_url": {
+                  "type": "string"
+                },
                 "id": {
+                  "type": "string"
+                },
+                "logo_url": {
                   "type": "string"
                 },
                 "name": {
@@ -6226,13 +6997,25 @@
           "request_id",
           "client_id",
           "client_name",
+          "client_description",
+          "client_homepage_url",
+          "client_logo_url",
           "redirect_uri",
           "scopes",
           "expires_at",
           "missing_bindings"
         ],
         "properties": {
+          "client_description": {
+            "type": "string"
+          },
+          "client_homepage_url": {
+            "type": "string"
+          },
           "client_id": {
+            "type": "string"
+          },
+          "client_logo_url": {
             "type": "string"
           },
           "client_name": {
@@ -6259,6 +7042,57 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "PendingDeviceView": {
+        "type": "object",
+        "description": "Device-code details rendered by the SPA `/device` verification screen.",
+        "required": [
+          "user_code",
+          "client_id",
+          "client_name",
+          "client_description",
+          "client_homepage_url",
+          "client_logo_url",
+          "scopes",
+          "missing_bindings",
+          "expires_at"
+        ],
+        "properties": {
+          "client_description": {
+            "type": "string"
+          },
+          "client_homepage_url": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_logo_url": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "missing_bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MissingBindingShape"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "user_code": {
+            "type": "string"
           }
         }
       },
@@ -8311,6 +9145,45 @@
           }
         }
       },
+      "SessionView": {
+        "type": "object",
+        "description": "One active browser session visible in the user's device/session list.",
+        "required": [
+          "id",
+          "current",
+          "user_agent",
+          "ip_prefix",
+          "created_at",
+          "last_seen_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip_prefix": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_agent": {
+            "type": "string"
+          }
+        }
+      },
       "TokenBindingBody": {
         "type": "object",
         "description": "The body of a pasted-token bind.\n\nDeliberately no `Debug`: the token must never be formatted into a log line or\na panic message.",
@@ -8438,6 +9311,23 @@
           }
         }
       },
+      "UpdateBindingBody": {
+        "type": "object",
+        "properties": {
+          "account_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_default": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateClientBody": {
         "type": "object",
         "properties": {
@@ -8450,12 +9340,30 @@
               "type": "string"
             }
           },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "expected_updated_at": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64"
+          },
+          "homepage_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logo_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": [
@@ -8483,6 +9391,17 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateMeBody": {
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
           }
         }
       },

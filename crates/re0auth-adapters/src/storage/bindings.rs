@@ -4,46 +4,106 @@ use uuid::Uuid;
 
 use re0auth_api::audit::SecurityFact;
 use re0auth_api::ports::{
-    ANONYMIZED_UPSTREAM_USER_ID, Binding, BindingQuery, BindingRepo, RepoError, RepoResult,
+    ANONYMIZED_UPSTREAM_USER_ID, Binding, BindingQuery, BindingRepo, BindingStatus,
+    PendingUpstreamRevocation, RepoError, RepoResult,
 };
 use re0auth_api::secret::SealedSecret;
 use re0auth_api::{BindingId, Unix, UserId};
 
 use super::audit::record_fact;
+use super::outbox::insert_outbox;
 use super::{SqliteStore, db_error, parse_uuid, row_to_binding, status_to_str};
+
 #[async_trait]
 impl BindingRepo for SqliteStore {
     async fn upsert(&self, binding: &Binding, fact: &SecurityFact) -> RepoResult<()> {
-        // The conflict target is (user_id, upstream_id): one binding per user per
-        // connector, matching the unique index. Re-binding refreshes the row in
-        // place so the binding id — and the sub-credential hanging off it —
-        // survives.
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        sqlx::query(
-            "INSERT INTO bindings \
-             (id, user_id, upstream_id, upstream_user_id, status, created_at, updated_at, \
-              last_refreshed_at, last_error_code) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(user_id, upstream_id) DO UPDATE SET \
-             upstream_user_id = excluded.upstream_user_id, \
-             status = excluded.status, \
-             updated_at = excluded.updated_at, \
-             last_refreshed_at = excluded.last_refreshed_at, \
-             last_error_code = excluded.last_error_code, \
-             revoked_at = NULL",
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_error)?;
+        let existing = sqlx::query(
+            "SELECT id, created_at, is_default, account_label FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? \
+               AND ((status != 'revoked' AND upstream_user_id = ?) OR id = ?) \
+             LIMIT 1",
         )
-        .bind(binding.id.0.to_string())
         .bind(binding.user_id.0.to_string())
         .bind(&binding.upstream_id)
         .bind(&binding.upstream_user_id)
-        .bind(status_to_str(binding.status))
-        .bind(binding.created_at)
-        .bind(binding.updated_at)
-        .bind(binding.last_refreshed_at)
-        .bind(binding.last_error_code.as_deref())
-        .execute(&mut *tx)
+        .bind(binding.id.0.to_string())
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?;
+
+        let existing_id = existing
+            .as_ref()
+            .map(|row| row.try_get::<String, _>("id").map_err(db_error))
+            .transpose()?;
+        let check_id = existing_id
+            .clone()
+            .unwrap_or_else(|| binding.id.0.to_string());
+        let has_other_default = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? AND status != 'revoked' AND is_default = 1 AND id != ? \
+             LIMIT 1",
+        )
+        .bind(binding.user_id.0.to_string())
+        .bind(&binding.upstream_id)
+        .bind(&check_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .is_some();
+
+        if let Some(row) = existing {
+            let stored_id = row.try_get::<String, _>("id").map_err(db_error)?;
+            let prev_default: i64 = row.try_get("is_default").map_err(db_error)?;
+            let is_default =
+                binding.status != BindingStatus::Revoked && (prev_default != 0 || !has_other_default);
+            sqlx::query(
+                "UPDATE bindings SET upstream_user_id = ?, upstream_display_name = ?, \
+                 account_label = ?, is_default = ?, status = ?, updated_at = ?, \
+                 last_refreshed_at = ?, last_error_code = ?, revoked_at = NULL \
+                 WHERE id = ?",
+            )
+            .bind(&binding.upstream_user_id)
+            .bind(&binding.upstream_display_name)
+            .bind(&binding.account_label)
+            .bind(i64::from(is_default))
+            .bind(status_to_str(binding.status))
+            .bind(binding.updated_at)
+            .bind(binding.last_refreshed_at)
+            .bind(binding.last_error_code.as_deref())
+            .bind(stored_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        } else {
+            let is_default = binding.status != BindingStatus::Revoked && !has_other_default;
+            sqlx::query(
+                "INSERT INTO bindings \
+                 (id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+                  account_label, is_default, status, created_at, updated_at, \
+                  last_refreshed_at, last_error_code) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(binding.id.0.to_string())
+            .bind(binding.user_id.0.to_string())
+            .bind(&binding.upstream_id)
+            .bind(&binding.upstream_user_id)
+            .bind(&binding.upstream_display_name)
+            .bind(&binding.account_label)
+            .bind(i64::from(is_default))
+            .bind(status_to_str(binding.status))
+            .bind(binding.created_at)
+            .bind(binding.updated_at)
+            .bind(binding.last_refreshed_at)
+            .bind(binding.last_error_code.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
         record_fact(&mut tx, fact).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(())
@@ -63,17 +123,50 @@ impl BindingRepo for SqliteStore {
             .await
             .map_err(db_error)?;
 
-        let existing = sqlx::query(
-            "SELECT bindings.id, bindings.created_at, binding_revocation_epochs.generation \
+        let max_generation = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(binding_revocation_epochs.generation) \
              FROM bindings LEFT JOIN binding_revocation_epochs \
              ON binding_revocation_epochs.binding_id = bindings.id \
              WHERE bindings.user_id = ? AND bindings.upstream_id = ?",
         )
         .bind(binding.user_id.0.to_string())
         .bind(&binding.upstream_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .unwrap_or(0);
+        if max_generation < 0 || max_generation as u64 != flow_revocation_generation {
+            return Err(RepoError::Conflict("binding revoked"));
+        }
+
+        let existing = sqlx::query(
+            "SELECT id, created_at, account_label, is_default \
+             FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? \
+               AND ((status != 'revoked' AND upstream_user_id = ?) OR id = ?) \
+             LIMIT 1",
+        )
+        .bind(binding.user_id.0.to_string())
+        .bind(&binding.upstream_id)
+        .bind(&binding.upstream_user_id)
+        .bind(binding.id.0.to_string())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?;
+
+        let has_other_default = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? AND status != 'revoked' AND is_default = 1 AND id != ? \
+             LIMIT 1",
+        )
+        .bind(binding.user_id.0.to_string())
+        .bind(&binding.upstream_id)
+        .bind(binding.id.0.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .is_some();
+
         let stored = match existing {
             Some(row) => {
                 let stored_id = BindingId(parse_uuid(
@@ -82,39 +175,77 @@ impl BindingRepo for SqliteStore {
                 if stored_id != binding.id {
                     return Err(RepoError::Conflict("binding id"));
                 }
-                let generation = row
-                    .try_get::<Option<i64>, _>("generation")
-                    .map_err(db_error)?
-                    .unwrap_or(0);
-                if generation < 0 || generation as u64 != flow_revocation_generation {
-                    return Err(RepoError::Conflict("binding revoked"));
-                }
-                Binding {
+                let prev_label: String = row.try_get("account_label").map_err(db_error)?;
+                let prev_default: i64 = row.try_get("is_default").map_err(db_error)?;
+                let stored = Binding {
                     created_at: row.try_get("created_at").map_err(db_error)?,
+                    account_label: if binding.account_label.is_empty() {
+                        prev_label
+                    } else {
+                        binding.account_label.clone()
+                    },
+                    is_default: prev_default != 0 || !has_other_default,
                     ..binding.clone()
-                }
+                };
+                sqlx::query(
+                    "UPDATE bindings SET upstream_user_id = ?, upstream_display_name = ?, \
+                     account_label = ?, is_default = ?, status = ?, updated_at = ?, \
+                     last_refreshed_at = ?, last_error_code = ?, revoked_at = NULL \
+                     WHERE id = ?",
+                )
+                .bind(&stored.upstream_user_id)
+                .bind(&stored.upstream_display_name)
+                .bind(&stored.account_label)
+                .bind(i64::from(stored.is_default))
+                .bind(status_to_str(stored.status))
+                .bind(stored.updated_at)
+                .bind(stored.last_refreshed_at)
+                .bind(stored.last_error_code.as_deref())
+                .bind(stored.id.0.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                stored
             }
-            None => binding.clone(),
+            None => {
+                let stored = Binding {
+                    is_default: !has_other_default,
+                    ..binding.clone()
+                };
+                sqlx::query(
+                    "INSERT INTO bindings \
+                     (id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+                      account_label, is_default, status, created_at, updated_at, \
+                      last_refreshed_at, last_error_code) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(stored.id.0.to_string())
+                .bind(stored.user_id.0.to_string())
+                .bind(&stored.upstream_id)
+                .bind(&stored.upstream_user_id)
+                .bind(&stored.upstream_display_name)
+                .bind(&stored.account_label)
+                .bind(i64::from(stored.is_default))
+                .bind(status_to_str(stored.status))
+                .bind(stored.created_at)
+                .bind(stored.updated_at)
+                .bind(stored.last_refreshed_at)
+                .bind(stored.last_error_code.as_deref())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                stored
+            }
         };
 
         sqlx::query(
-            "INSERT INTO bindings              (id, user_id, upstream_id, upstream_user_id, status, created_at, updated_at,               last_refreshed_at, last_error_code)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)              ON CONFLICT(user_id, upstream_id) DO UPDATE SET              upstream_user_id = excluded.upstream_user_id,              status = excluded.status,              updated_at = excluded.updated_at,              last_refreshed_at = excluded.last_refreshed_at,              last_error_code = excluded.last_error_code,              revoked_at = NULL",
-        )
-        .bind(stored.id.0.to_string())
-        .bind(stored.user_id.0.to_string())
-        .bind(&stored.upstream_id)
-        .bind(&stored.upstream_user_id)
-        .bind(status_to_str(stored.status))
-        .bind(stored.created_at)
-        .bind(stored.updated_at)
-        .bind(stored.last_refreshed_at)
-        .bind(stored.last_error_code.as_deref())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
-
-        sqlx::query(
-            "INSERT INTO sub_credentials              (binding_id, key_version, dek_nonce, wrapped_dek, nonce, ciphertext, created_at, updated_at)              VALUES (?, ?, ?, ?, ?, ?, ?, ?)              ON CONFLICT(binding_id) DO UPDATE SET              key_version = excluded.key_version, dek_nonce = excluded.dek_nonce,              wrapped_dek = excluded.wrapped_dek, nonce = excluded.nonce,              ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
+            "INSERT INTO sub_credentials \
+             (binding_id, key_version, dek_nonce, wrapped_dek, nonce, ciphertext, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(binding_id) DO UPDATE SET \
+             key_version = excluded.key_version, dek_nonce = excluded.dek_nonce, \
+             wrapped_dek = excluded.wrapped_dek, nonce = excluded.nonce, \
+             ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
         )
         .bind(stored.id.0.to_string())
         .bind(i64::from(sealed.key_version()))
@@ -137,17 +268,16 @@ impl BindingRepo for SqliteStore {
 
     async fn revocation_generation(&self, user: &UserId, upstream: &str) -> RepoResult<u64> {
         let generation = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT binding_revocation_epochs.generation FROM bindings \
+            "SELECT MAX(binding_revocation_epochs.generation) FROM bindings \
              LEFT JOIN binding_revocation_epochs \
              ON binding_revocation_epochs.binding_id = bindings.id \
              WHERE bindings.user_id = ? AND bindings.upstream_id = ?",
         )
         .bind(user.0.to_string())
         .bind(upstream)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await
         .map_err(db_error)?
-        .flatten()
         .unwrap_or(0);
         u64::try_from(generation)
             .map_err(|_| RepoError::Backend("negative binding revocation generation".into()))
@@ -155,9 +285,13 @@ impl BindingRepo for SqliteStore {
 
     async fn find(&self, user: &UserId, upstream: &str) -> RepoResult<Option<Binding>> {
         let row = sqlx::query(
-            "SELECT id, user_id, upstream_id, upstream_user_id, status, created_at, \
-             updated_at, last_refreshed_at, last_error_code \
-             FROM bindings WHERE user_id = ? AND upstream_id = ?",
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code \
+             FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? \
+             ORDER BY (status != 'revoked') DESC, is_default DESC, created_at ASC, id ASC \
+             LIMIT 1",
         )
         .bind(user.0.to_string())
         .bind(upstream)
@@ -167,10 +301,34 @@ impl BindingRepo for SqliteStore {
         row.as_ref().map(row_to_binding).transpose()
     }
 
+    async fn find_by_upstream_user(
+        &self,
+        user: &UserId,
+        upstream: &str,
+        upstream_user_id: &str,
+    ) -> RepoResult<Option<Binding>> {
+        let row = sqlx::query(
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code \
+             FROM bindings \
+             WHERE user_id = ? AND upstream_id = ? AND upstream_user_id = ? AND status != 'revoked' \
+             LIMIT 1",
+        )
+        .bind(user.0.to_string())
+        .bind(upstream)
+        .bind(upstream_user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        row.as_ref().map(row_to_binding).transpose()
+    }
+
     async fn get(&self, id: &BindingId) -> RepoResult<Option<Binding>> {
         let row = sqlx::query(
-            "SELECT id, user_id, upstream_id, upstream_user_id, status, created_at, \
-             updated_at, last_refreshed_at, last_error_code \
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code \
              FROM bindings WHERE id = ?",
         )
         .bind(id.0.to_string())
@@ -182,15 +340,91 @@ impl BindingRepo for SqliteStore {
 
     async fn list_by_user(&self, user: &UserId) -> RepoResult<Vec<Binding>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, upstream_id, upstream_user_id, status, created_at, \
-             updated_at, last_refreshed_at, last_error_code \
-             FROM bindings WHERE user_id = ? ORDER BY upstream_id",
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code \
+             FROM bindings \
+             WHERE user_id = ? \
+             ORDER BY upstream_id ASC, is_default DESC, created_at ASC, id ASC",
         )
         .bind(user.0.to_string())
         .fetch_all(&self.pool)
         .await
         .map_err(db_error)?;
         rows.iter().map(row_to_binding).collect()
+    }
+
+    async fn update_meta(
+        &self,
+        user: &UserId,
+        id: &BindingId,
+        account_label: Option<&str>,
+        set_default: bool,
+        now: Unix,
+    ) -> RepoResult<Binding> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_error)?;
+        let row = sqlx::query(
+            "SELECT upstream_id, account_label FROM bindings \
+             WHERE id = ? AND user_id = ? AND status != 'revoked'",
+        )
+        .bind(id.0.to_string())
+        .bind(user.0.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let Some(row) = row else {
+            return Err(RepoError::NotFound);
+        };
+        let upstream_id: String = row.try_get("upstream_id").map_err(db_error)?;
+        let existing_label: String = row.try_get("account_label").map_err(db_error)?;
+        let next_label = account_label.unwrap_or(&existing_label);
+
+        if set_default {
+            sqlx::query(
+                "UPDATE bindings SET is_default = 0 \
+                 WHERE user_id = ? AND upstream_id = ? AND status != 'revoked' AND id != ?",
+            )
+            .bind(user.0.to_string())
+            .bind(&upstream_id)
+            .bind(id.0.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            sqlx::query(
+                "UPDATE bindings SET account_label = ?, is_default = 1, updated_at = ? WHERE id = ?",
+            )
+            .bind(next_label)
+            .bind(now)
+            .bind(id.0.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        } else {
+            sqlx::query("UPDATE bindings SET account_label = ?, updated_at = ? WHERE id = ?")
+                .bind(next_label)
+                .bind(now)
+                .bind(id.0.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+
+        let updated = sqlx::query(
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code FROM bindings WHERE id = ?",
+        )
+        .bind(id.0.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let binding = row_to_binding(&updated)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(binding)
     }
 
     async fn count_active(&self) -> RepoResult<u64> {
@@ -230,9 +464,42 @@ impl BindingRepo for SqliteStore {
     }
 
     async fn revoke(&self, id: &BindingId, fact: &SecurityFact, now: Unix) -> RepoResult<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let result = sqlx::query(
-            "UPDATE bindings SET status = 'revoked', updated_at = ?, revoked_at = ? \
+        self.revoke_with_outbox(id, None, fact, now).await.map(|_| ())
+    }
+
+    async fn revoke_with_outbox(
+        &self,
+        id: &BindingId,
+        outbox: Option<&PendingUpstreamRevocation>,
+        fact: &SecurityFact,
+        now: Unix,
+    ) -> RepoResult<Option<BindingId>> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_error)?;
+        let existing = sqlx::query(
+            "SELECT user_id, upstream_id, is_default, status FROM bindings WHERE id = ?",
+        )
+        .bind(id.0.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let Some(existing) = existing else {
+            return Err(RepoError::NotFound);
+        };
+        let status_str: String = existing.try_get("status").map_err(db_error)?;
+        if status_str == "revoked" {
+            tx.commit().await.map_err(db_error)?;
+            return Ok(None);
+        }
+        let user_id: String = existing.try_get("user_id").map_err(db_error)?;
+        let upstream_id: String = existing.try_get("upstream_id").map_err(db_error)?;
+        let was_default: i64 = existing.try_get("is_default").map_err(db_error)?;
+
+        sqlx::query(
+            "UPDATE bindings SET status = 'revoked', is_default = 0, updated_at = ?, revoked_at = ? \
              WHERE id = ? AND status != 'revoked'",
         )
         .bind(now)
@@ -241,22 +508,6 @@ impl BindingRepo for SqliteStore {
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-        if result.rows_affected() == 0 {
-            // Already revoked (a retry, a second tab, a replayed request): the
-            // state is what the caller asked for, but no second fact is written.
-            let exists = sqlx::query("SELECT 1 FROM bindings WHERE id = ?")
-                .bind(id.0.to_string())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_error)?
-                .is_some();
-            return if exists {
-                tx.commit().await.map_err(db_error)?;
-                Ok(())
-            } else {
-                Err(RepoError::NotFound)
-            };
-        }
         sqlx::query(
             "INSERT INTO binding_revocation_epochs (binding_id, generation) VALUES (?, 1) \
              ON CONFLICT(binding_id) DO UPDATE SET generation = generation + 1",
@@ -265,23 +516,58 @@ impl BindingRepo for SqliteStore {
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-        // The row is kept for audit and for the user's history, but the sealed
-        // sub-credential must go: leaving it behind would let a revoked binding
-        // keep fetching if the gateway ever looked up by binding id alone.
         sqlx::query("DELETE FROM sub_credentials WHERE binding_id = ?")
             .bind(id.0.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
+        if let Some(item) = outbox {
+            insert_outbox(&mut *tx, item).await?;
+        }
+
+        let mut promoted = None;
+        if was_default != 0 {
+            let next_id = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM bindings \
+                 WHERE user_id = ? AND upstream_id = ? AND status != 'revoked' AND id != ? \
+                 ORDER BY created_at ASC, id ASC LIMIT 1",
+            )
+            .bind(&user_id)
+            .bind(&upstream_id)
+            .bind(id.0.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if let Some(next_id) = next_id {
+                sqlx::query("UPDATE bindings SET is_default = 1, updated_at = ? WHERE id = ?")
+                    .bind(now)
+                    .bind(&next_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+                promoted = Some(BindingId(parse_uuid(&next_id)?));
+            }
+        }
+
         record_fact(&mut tx, fact).await?;
         tx.commit().await.map_err(db_error)?;
-        Ok(())
+        Ok(promoted)
     }
 
     async fn revoke_all(&self, user: &UserId, fact: &SecurityFact, now: Unix) -> RepoResult<u64> {
+        self.revoke_all_with_outbox(user, &[], fact, now).await
+    }
+
+    async fn revoke_all_with_outbox(
+        &self,
+        user: &UserId,
+        outbox: &[PendingUpstreamRevocation],
+        fact: &SecurityFact,
+        now: Unix,
+    ) -> RepoResult<u64> {
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         let rows = sqlx::query(
-            "UPDATE bindings SET status = 'revoked', updated_at = ?, revoked_at = ? \
+            "UPDATE bindings SET status = 'revoked', is_default = 0, updated_at = ?, revoked_at = ? \
              WHERE user_id = ? AND status != 'revoked' RETURNING id",
         )
         .bind(now)
@@ -306,9 +592,6 @@ impl BindingRepo for SqliteStore {
             .await
             .map_err(db_error)?;
         }
-        // Every credential of this user's bindings goes, not only the rows this
-        // statement touched: a binding revoked earlier must not keep a readable
-        // credential just because the killswitch ran after it.
         sqlx::query(
             "DELETE FROM sub_credentials WHERE binding_id IN \
              (SELECT id FROM bindings WHERE user_id = ?)",
@@ -317,6 +600,9 @@ impl BindingRepo for SqliteStore {
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
+        for item in outbox {
+            insert_outbox(&mut *tx, item).await?;
+        }
         record_fact(&mut tx, fact).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(revoked)
@@ -544,8 +830,9 @@ impl BindingRepo for SqliteStore {
         let user = query.user.map(|id| id.0.to_string());
         let status = query.status.map(status_to_str);
         let rows = sqlx::query(
-            "SELECT id, user_id, upstream_id, upstream_user_id, status, created_at, \
-             updated_at, last_refreshed_at, last_error_code FROM bindings \
+            "SELECT id, user_id, upstream_id, upstream_user_id, upstream_display_name, \
+             account_label, is_default, status, created_at, updated_at, last_refreshed_at, \
+             last_error_code FROM bindings \
              WHERE (? IS NULL OR id < ?) \
                AND (? IS NULL OR user_id = ?) \
                AND (? IS NULL OR upstream_id = ?) \

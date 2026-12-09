@@ -1068,6 +1068,8 @@ pub struct ExchangedCredential {
     pub refresh_expires_in: Option<u64>,
     /// The upstream account this credential speaks for, as the source names it.
     pub subject: String,
+    /// Optional human-readable nickname or username returned by userinfo.
+    pub display_name: Option<String>,
 }
 
 /// A rotated credential pair. The subject is already known from the binding.

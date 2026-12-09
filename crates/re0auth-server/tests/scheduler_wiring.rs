@@ -44,6 +44,8 @@ async fn store_with_session(expired_secs_ago: i64) -> (Arc<SqliteStore>, Vec<u8>
             id_hash: hash.clone(),
             user_id: user,
             csrf_hash: vec![8u8; 32],
+            user_agent: String::new(),
+            ip_prefix: String::new(),
             created_at: expires_at - 100,
             last_seen_at: expires_at - 100,
             idle_expires_at: expires_at,

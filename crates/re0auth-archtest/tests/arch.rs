@@ -995,11 +995,13 @@ fn secret_bearing_types_redact_their_debug_output() {
     // the secret, so the gate is "the derive is absent", not "a test exists".
     let ports =
         fs::read_to_string(root().join("crates/re0auth-api/src/ports.rs")).expect("ports source");
-    // `LoginTransaction` now lives in `login.rs` to stay inside the line budget;
-    // the gate has to read both files or it would silently stop guarding it.
     let login =
         fs::read_to_string(root().join("crates/re0auth-api/src/login.rs")).expect("login source");
-    let ports = format!("{ports}\n{login}");
+    let onboarding = fs::read_to_string(root().join("crates/re0auth-api/src/ports/onboarding.rs"))
+        .expect("onboarding source");
+    let outbox = fs::read_to_string(root().join("crates/re0auth-api/src/ports/outbox.rs"))
+        .expect("outbox source");
+    let ports = format!("{ports}\n{login}\n{onboarding}\n{outbox}");
     let secret =
         fs::read_to_string(root().join("crates/re0auth-api/src/secret.rs")).expect("secret source");
     let oauth =
@@ -1016,6 +1018,8 @@ fn secret_bearing_types_redact_their_debug_output() {
         "RotateRefreshToken",
         "PendingAuthorization",
         "ApprovalTicket",
+        "PendingIdentity",
+        "PendingUpstreamRevocation",
     ];
     for name in guarded {
         assert!(
@@ -2498,7 +2502,12 @@ const ADMIN_HANDLERS: &[&str] = &[
 ];
 const SESSION_HANDLERS: &[&str] = &[
     "me",
+    "update_me",
     "delete_account",
+    "list_sessions",
+    "revoke_session",
+    "list_activity",
+    "me_catalog",
     "authorizations",
     "revoke_authorization",
     "identities",
@@ -2508,6 +2517,7 @@ const SESSION_HANDLERS: &[&str] = &[
 ];
 const BINDING_HANDLERS: &[&str] = &[
     "bindings",
+    "update_binding",
     "revoke_all_bindings",
     "upstreams",
     "revoke_binding",

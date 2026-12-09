@@ -376,6 +376,8 @@ async fn subjects_from_different_providers_do_not_collide() {
     let github = Identity {
         id: IdentityId::new(),
         user_id: UserId::new(),
+        provider: "github".to_string(),
+        display_label: String::new(),
         issuer: OAuth2Kind::GitHub.namespace().to_string(),
         subject: "12345".to_string(),
         created_at: now,
@@ -383,6 +385,8 @@ async fn subjects_from_different_providers_do_not_collide() {
     let qq = Identity {
         id: IdentityId::new(),
         user_id: UserId::new(),
+        provider: "qq".to_string(),
+        display_label: String::new(),
         issuer: OAuth2Kind::Qq.namespace().to_string(),
         subject: "12345".to_string(),
         created_at: now,

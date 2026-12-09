@@ -3,12 +3,12 @@
 //! Everything here answers a session cookie or starts the IdP redirect. The
 //! cookies themselves live in [`crate::cookies`]; the pages in [`crate::pages`].
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Redirect, Response};
-use re0auth_api::{ClientId, IdentityId};
+use re0auth_api::{ClientId, IdentityId, SessionId};
 use re0auth_app::auth::{AuthError, LoginOutcome, ProviderView, SessionContext};
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::authz::{SessionPrincipal, session_principal};
 use crate::cookies::{
     append_set_cookie, clear_session_cookies, login_intent_cookie, login_intent_from,
-    with_session_cookies,
+    onboarding_cookie, with_session_cookies,
 };
 use crate::pages::{HtmlFailure, auth_error_html, device_approval_page};
 use crate::parsers::{csrf_cookie, csrf_header, session_cookie};
@@ -138,6 +138,7 @@ pub(crate) struct CallbackQuery {
 )]
 pub(crate) async fn auth_callback(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Result<Response, HtmlFailure> {
@@ -175,16 +176,44 @@ pub(crate) async fn auth_callback(
         None => None,
     };
 
-    match state
+    let (user_agent, ip_prefix) = extract_session_meta(&state, addr, &headers);
+    let outcome = match state
         .auth
-        .complete_login(code, state_param, current)
+        .complete_login_with_meta(code, state_param, current, &user_agent, &ip_prefix)
         .await
-        .map_err(auth_error_html)?
     {
+        Ok(outcome) => outcome,
+        Err(AuthError::IdentityAlreadyBound) => {
+            return Ok(Redirect::to("/account?auth_error=identity_already_bound").into_response());
+        }
+        Err(AuthError::LoginRequiresAttach) => {
+            return Ok(Redirect::to("/account?auth_error=login_requires_attach").into_response());
+        }
+        Err(AuthError::LoginRequiresLogout) => {
+            return Ok(Redirect::to("/login?auth_error=login_requires_logout").into_response());
+        }
+        Err(AuthError::AccountBanned) => {
+            return Ok(Redirect::to("/login?auth_error=account_banned").into_response());
+        }
+        Err(AuthError::StateExpired | AuthError::StateConsumed) => {
+            return Ok(Redirect::to("/login?auth_error=login_expired").into_response());
+        }
+        Err(error) => return Err(auth_error_html(error)),
+    };
+
+    match outcome {
         // A query flag rather than a flash cookie: the account page clears it from
         // the address bar on first render.
         LoginOutcome::IdentityAttached => {
             Ok(Redirect::to("/account?identity=attached").into_response())
+        }
+        LoginOutcome::Onboarding { ticket, .. } => {
+            let mut response = Redirect::to("/onboarding").into_response();
+            append_set_cookie(
+                &mut response,
+                onboarding_cookie(state.auth.secure_cookies(), &ticket),
+            );
+            Ok(response)
         }
         LoginOutcome::Session { created, return_to } => {
             // 出口再验一次，不依赖写入时的把关
@@ -203,6 +232,40 @@ pub(crate) async fn auth_callback(
             client_id.0.to_string().as_str(),
             &scopes,
         )),
+    }
+}
+
+pub(crate) fn extract_session_meta(
+    state: &AppState,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+) -> (String, String) {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            raw.trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let ip_prefix = mask_ip_prefix(&state.client_address(addr, headers));
+    (user_agent, ip_prefix)
+}
+
+fn mask_ip_prefix(raw: &str) -> String {
+    match raw.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            let [a, b, c, _] = v4.octets();
+            format!("{a}.{b}.{c}.0/24")
+        }
+        Ok(IpAddr::V6(v6)) => {
+            let [a, b, c, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}::/48")
+        }
+        Err(_) => String::new(),
     }
 }
 
@@ -255,6 +318,152 @@ pub(crate) async fn me(
         csrf_token: csrf,
     };
     Ok(no_store(Json(view).into_response()))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub(crate) struct UpdateMeBody {
+    display_name: String,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/me",
+    tag = "session",
+    security(("session" = [])),
+    params(("X-CSRF-Token" = String, Header, description = "CSRF token from GET /api/me.")),
+    request_body = UpdateMeBody,
+    responses(
+        (status = 200, body = MeUserView),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn update_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    SessionPrincipal(context): SessionPrincipal,
+    Json(body): Json<UpdateMeBody>,
+) -> Result<Response, ApiError> {
+    require_csrf(&state, &context, &headers)?;
+    let user = state
+        .auth
+        .update_display_name(context.user.id, &body.display_name)
+        .await
+        .map_err(auth_error)?;
+    Ok(no_store(
+        Json(MeUserView {
+            id: user.id.0.to_string(),
+            display_name: user.display_name,
+            role: user.role.as_str(),
+        })
+        .into_response(),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/me/sessions",
+    tag = "session",
+    security(("session" = [])),
+    responses(
+        (status = 200, body = Vec<re0auth_app::account_portal::SessionView>),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn list_sessions(
+    State(state): State<AppState>,
+    SessionPrincipal(context): SessionPrincipal,
+) -> Result<Response, ApiError> {
+    let sessions = state
+        .auth
+        .list_sessions(context.user.id, context.session.id)
+        .await
+        .map_err(auth_error)?;
+    Ok(no_store(Json(sessions).into_response()))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/me/sessions/{id}",
+    tag = "session",
+    security(("session" = [])),
+    params(
+        ("id" = String, Path, description = "The session id to revoke."),
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from GET /api/me.")
+    ),
+    responses(
+        (status = 204, description = "The session has been revoked."),
+        (status = 400, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json"),
+        (status = 404, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn revoke_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    SessionPrincipal(context): SessionPrincipal,
+) -> Result<Response, ApiError> {
+    require_csrf(&state, &context, &headers)?;
+    let target = Uuid::parse_str(&id)
+        .map(SessionId)
+        .map_err(|_| auth_error(AuthError::InvalidRequest("invalid session id")))?;
+    state
+        .auth
+        .revoke_session(context.user.id, target)
+        .await
+        .map_err(auth_error)?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if target == context.session.id {
+        clear_session_cookies(&mut response, state.auth.secure_cookies());
+    }
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ActivityQuery {
+    limit: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/me/activity",
+    tag = "session",
+    security(("session" = [])),
+    params(("limit" = Option<u32>, Query, description = "Maximum events to return (default 50, max 100).")),
+    responses(
+        (status = 200, body = Vec<re0auth_app::account_portal::ActivityItemView>),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn list_activity(
+    State(state): State<AppState>,
+    Query(query): Query<ActivityQuery>,
+    SessionPrincipal(context): SessionPrincipal,
+) -> Result<Response, ApiError> {
+    let items = state
+        .auth
+        .list_user_activity(context.user.id, query.limit)
+        .await
+        .map_err(auth_error)?;
+    Ok(no_store(Json(items).into_response()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/me/catalog",
+    tag = "session",
+    security(("session" = [])),
+    responses(
+        (status = 200, body = crate::catalog::Catalog, description = "Session-accessible connector and scope metadata."),
+        (status = 401, body = crate::ProblemBody, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn me_catalog(
+    State(state): State<AppState>,
+    SessionPrincipal(_context): SessionPrincipal,
+) -> Result<Response, ApiError> {
+    Ok(no_store(Json(state.catalog.as_ref().clone()).into_response()))
 }
 
 #[utoipa::path(
@@ -467,6 +676,8 @@ pub(crate) struct AttachBody {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct IdentityView {
     pub id: String,
+    pub provider: String,
+    pub display_label: String,
     /// The IdP issuer. Shown instead of the subject, which never leaves the server.
     pub issuer: String,
 }
@@ -498,6 +709,8 @@ pub(crate) async fn identities(
         .into_iter()
         .map(|identity| IdentityView {
             id: identity.id.0.to_string(),
+            provider: identity.provider,
+            display_label: identity.display_label,
             issuer: identity.issuer,
         })
         .collect();

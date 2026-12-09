@@ -199,6 +199,9 @@ pub async fn run(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
                 None,
                 admin::NewClient {
                     name: &name,
+                    description: "",
+                    homepage_url: "",
+                    logo_url: "",
                     redirect_uris,
                     allowed_scopes: scopes,
                     raw_access,
