@@ -1253,11 +1253,16 @@ fn device_user_code(return_to: &str) -> AuthResult<Option<String>> {
     if url.path() != "/device" {
         return Ok(None);
     }
-    url.query_pairs()
+    if url
+        .query_pairs()
+        .any(|(key, value)| key == "mode" && value == "spa")
+    {
+        return Ok(None);
+    }
+    Ok(url
+        .query_pairs()
         .find(|(key, _)| key == "user_code")
-        .map(|(_, value)| value.into_owned())
-        .map(Some)
-        .ok_or(AuthError::InvalidRequest("user_code is required"))
+        .map(|(_, value)| value.into_owned()))
 }
 
 /// Compares a presented CSRF token against the stored digest.
@@ -1338,6 +1343,20 @@ mod tests {
             attempts.entry(client).or_insert_with(|| vec![1]);
         }
         assert!(attempts.len() <= MAX_DEVICE_ATTEMPT_KEYS);
+    }
+
+    #[test]
+    fn device_user_code_distinguishes_legacy_ssr_and_spa() {
+        assert_eq!(
+            device_user_code("/device?user_code=ABCD-EFGH").unwrap(),
+            Some("ABCD-EFGH".to_string())
+        );
+        assert_eq!(
+            device_user_code("/device?user_code=ABCD-EFGH&mode=spa").unwrap(),
+            None
+        );
+        assert_eq!(device_user_code("/device").unwrap(), None);
+        assert_eq!(device_user_code("/account").unwrap(), None);
     }
 }
 

@@ -97,8 +97,8 @@
 
 	const returnHref = $derived(
 		userCode
-			? `/login?return_to=${encodeURIComponent(`/device?user_code=${userCode}`)}`
-			: '/login?return_to=%2Fdevice'
+			? `/login?return_to=${encodeURIComponent(`/device?user_code=${userCode}&mode=spa`)}`
+			: '/login?return_to=%2Fdevice%3Fmode%3Dspa'
 	);
 </script>
 
