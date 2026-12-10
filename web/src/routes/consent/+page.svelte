@@ -36,14 +36,14 @@
 		error = '';
 		try {
 			const [pendingRes, catRes] = await Promise.all([
-				apiGet(`/api/oauth/pending?request_id=${encodeURIComponent(requestId)}`, pendingSchema),
+				apiGet(`/api/oauth/pending?request=${encodeURIComponent(requestId)}`, pendingSchema),
 				getMeCatalog().catch(() => ({ connectors: [] }))
 			]);
 			pending = pendingRes;
 			catalog = catRes.connectors;
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 401) {
-				const returnTo = encodeURIComponent(`/consent?request_id=${requestId}`);
+				const returnTo = encodeURIComponent(`/consent?request=${requestId}`);
 				window.location.assign(`/login?return_to=${returnTo}`);
 				return;
 			}
@@ -54,7 +54,7 @@
 	}
 
 	onMount(() => {
-		requestId = readQuery('request_id');
+		requestId = readQuery('request') || readQuery('request_id');
 		void loadPending();
 	});
 
@@ -110,7 +110,7 @@
 			{#if pending.missing_bindings.length > 0}
 				<MissingBindingsPanel
 					missing={pending.missing_bindings}
-					returnTo={`/consent?request_id=${encodeURIComponent(pending.request_id)}`}
+					returnTo={`/consent?request=${encodeURIComponent(pending.request_id)}`}
 					onBound={loadPending}
 				/>
 			{/if}

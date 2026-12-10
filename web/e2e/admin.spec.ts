@@ -155,7 +155,7 @@ test('the console creates a client with metadata & scopes, shows secret once, an
 
 	await page.goto(`${APP}/admin/audit`);
 	await expect(page.getByRole('heading', { name: '系统安全审计' })).toBeVisible();
-	await expect(page.getByText('client_created')).toBeVisible();
+	await expect(page.locator('table').getByText('client_created').first()).toBeVisible();
 
 	await page.goto(`${APP}/admin/bindings`);
 	await expect(page.getByRole('heading', { name: '上游绑定巡检' })).toBeVisible();
