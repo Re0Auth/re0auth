@@ -249,7 +249,12 @@ impl SessionRepo for CountingSessionRepo {
         self.inner.sessions().revoke(id_hash, now).await
     }
 
-    async fn revoke_by_id(&self, user: &UserId, id: &re0auth_api::SessionId, now: Unix) -> RepoResult<bool> {
+    async fn revoke_by_id(
+        &self,
+        user: &UserId,
+        id: &re0auth_api::SessionId,
+        now: Unix,
+    ) -> RepoResult<bool> {
         self.inner.sessions().revoke_by_id(user, id, now).await
     }
 

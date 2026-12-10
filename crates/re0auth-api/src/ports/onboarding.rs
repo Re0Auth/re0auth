@@ -40,7 +40,11 @@ impl std::fmt::Debug for PendingIdentity {
 #[async_trait]
 pub trait PendingIdentityRepo: Send + Sync {
     async fn insert(&self, pending: &PendingIdentity) -> RepoResult<()>;
-    async fn find_active(&self, ticket_hash: &[u8], now: Unix) -> RepoResult<Option<PendingIdentity>>;
+    async fn find_active(
+        &self,
+        ticket_hash: &[u8],
+        now: Unix,
+    ) -> RepoResult<Option<PendingIdentity>>;
     async fn consume(&self, ticket_hash: &[u8], now: Unix) -> RepoResult<PendingIdentity>;
     async fn purge_expired(&self, before: Unix) -> RepoResult<u64>;
 }

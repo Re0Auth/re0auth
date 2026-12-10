@@ -59,8 +59,8 @@ impl BindingRepo for SqliteStore {
         if let Some(row) = existing {
             let stored_id = row.try_get::<String, _>("id").map_err(db_error)?;
             let prev_default: i64 = row.try_get("is_default").map_err(db_error)?;
-            let is_default =
-                binding.status != BindingStatus::Revoked && (prev_default != 0 || !has_other_default);
+            let is_default = binding.status != BindingStatus::Revoked
+                && (prev_default != 0 || !has_other_default);
             sqlx::query(
                 "UPDATE bindings SET upstream_user_id = ?, upstream_display_name = ?, \
                  account_label = ?, is_default = ?, status = ?, updated_at = ?, \
@@ -464,7 +464,9 @@ impl BindingRepo for SqliteStore {
     }
 
     async fn revoke(&self, id: &BindingId, fact: &SecurityFact, now: Unix) -> RepoResult<()> {
-        self.revoke_with_outbox(id, None, fact, now).await.map(|_| ())
+        self.revoke_with_outbox(id, None, fact, now)
+            .await
+            .map(|_| ())
     }
 
     async fn revoke_with_outbox(

@@ -48,8 +48,8 @@ use routes::onboarding::{
 };
 use routes::session::{
     auth_callback, authorizations, begin_identity_attach, delete_account, detach_identity,
-    identities, list_activity, list_sessions, login, logout, logout_all, me, me_catalog,
-    providers, revoke_authorization, revoke_session, update_me,
+    identities, list_activity, list_sessions, login, logout, logout_all, me, me_catalog, providers,
+    revoke_authorization, revoke_session, update_me,
 };
 use tower_http::timeout::TimeoutLayer;
 

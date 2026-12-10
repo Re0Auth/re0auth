@@ -122,7 +122,7 @@ test('the console creates a client with metadata & scopes, shows secret once, an
 	await page.goto(`${APP}/admin/clients`);
 	await expect(page.getByRole('heading', { name: 'OAuth 客户端管理' })).toBeVisible();
 
-	await page.getByRole('button', { name: '新建客户端' }).click();
+	await page.getByRole('button', { name: '新建客户端' }).first().click();
 	await page.locator('#client-name').fill('控制台客户端');
 	await page.locator('#client-desc').fill('管理台测试应用');
 	await page.locator('#client-homepage').fill('https://console.example');
@@ -136,7 +136,7 @@ test('the console creates a client with metadata & scopes, shows secret once, an
 	await expect(page.getByRole('heading', { name: '请立即保存客户端密钥' })).toBeVisible();
 	const secret = await page.locator('dialog code').innerText();
 	expect(secret.length).toBeGreaterThan(20);
-	await page.getByRole('button', { name: '关闭' }).click();
+	await page.locator('dialog').getByRole('button', { name: '关闭' }).last().click();
 	await expect(page.getByText('控制台客户端')).toBeVisible();
 	await expect(page.getByText('管理台测试应用')).toBeVisible();
 
@@ -149,7 +149,7 @@ test('the console creates a client with metadata & scopes, shows secret once, an
 	// Users list enforces self-guard so an admin cannot lock themselves out.
 	await page.goto(`${APP}/admin/users`);
 	await expect(page.getByRole('heading', { name: '用户管理' })).toBeVisible();
-	await expect(page.getByText('Admin')).toBeVisible();
+	await expect(page.locator('table').getByText('Admin').first()).toBeVisible();
 	await expect(page.getByText('当前登录')).toBeVisible();
 	await expect(page.getByRole('button', { name: '封禁' }).first()).toBeDisabled();
 

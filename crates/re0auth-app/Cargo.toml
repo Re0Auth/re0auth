@@ -12,7 +12,7 @@ bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
-re0auth-api = { version = "0.19.0", path = "../re0auth-api" }
+re0auth-api = { version = "0.20.0", path = "../re0auth-api" }
 re0auth-domain = { version = "0.3.0", path = "../re0auth-domain" }
 secrecy.workspace = true
 serde.workspace = true

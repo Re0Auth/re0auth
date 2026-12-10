@@ -10,9 +10,7 @@ use re0auth_app::auth::{AuthError, LoginOutcome};
 use serde::{Deserialize, Serialize};
 
 use crate::authz::session_principal;
-use crate::cookies::{
-    clear_onboarding_cookie, onboarding_ticket_from, with_session_cookies,
-};
+use crate::cookies::{clear_onboarding_cookie, onboarding_ticket_from, with_session_cookies};
 use crate::routes::session::extract_session_meta;
 use crate::{ApiError, AppState, auth_error, no_store, require_csrf};
 

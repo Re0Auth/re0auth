@@ -463,7 +463,9 @@ pub(crate) async fn me_catalog(
     State(state): State<AppState>,
     SessionPrincipal(_context): SessionPrincipal,
 ) -> Result<Response, ApiError> {
-    Ok(no_store(Json(state.catalog.as_ref().clone()).into_response()))
+    Ok(no_store(
+        Json(state.catalog.as_ref().clone()).into_response(),
+    ))
 }
 
 #[utoipa::path(

@@ -465,7 +465,10 @@ impl BindingService {
         })
     }
 
-    pub(crate) async fn lookup(&self, upstream_id: &str) -> Result<ConnectorEndpoint, BindingError> {
+    pub(crate) async fn lookup(
+        &self,
+        upstream_id: &str,
+    ) -> Result<ConnectorEndpoint, BindingError> {
         self.connectors
             .resolve(&connector_id_for_name(upstream_id))
             .await

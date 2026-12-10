@@ -614,7 +614,12 @@ pub async fn binding_contract<S: Storage>(store: &S) {
     );
 
     // G03 multi-account + update_meta + outbox + default auto-promotion.
-    let mut primary = binding(other_user.id, BindingId::new(), BindingStatus::Active, 1_600);
+    let mut primary = binding(
+        other_user.id,
+        BindingId::new(),
+        BindingStatus::Active,
+        1_600,
+    );
     primary.upstream_id = "lxns".to_string();
     primary.upstream_user_id = "lx-1".to_string();
     primary.account_label = "Main".to_string();
@@ -627,10 +632,22 @@ pub async fn binding_contract<S: Storage>(store: &S) {
         updated_at: 1_610,
         ..primary.clone()
     };
-    let s1 = SealedSecret::new(1, vec![0x21; 12], vec![0x31; 44], vec![0x41; 12], vec![0x51; 32])
-        .expect("sealed 1");
-    let s2 = SealedSecret::new(1, vec![0x22; 12], vec![0x32; 44], vec![0x42; 12], vec![0x52; 32])
-        .expect("sealed 2");
+    let s1 = SealedSecret::new(
+        1,
+        vec![0x21; 12],
+        vec![0x31; 44],
+        vec![0x41; 12],
+        vec![0x51; 32],
+    )
+    .expect("sealed 1");
+    let s2 = SealedSecret::new(
+        1,
+        vec![0x22; 12],
+        vec![0x32; 44],
+        vec![0x42; 12],
+        vec![0x52; 32],
+    )
+    .expect("sealed 2");
     let stored_primary = store
         .bindings()
         .upsert_with_credential(

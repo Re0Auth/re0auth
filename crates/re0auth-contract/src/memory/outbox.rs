@@ -2,7 +2,9 @@
 
 use async_trait::async_trait;
 use re0auth_api::Unix;
-use re0auth_api::ports::{PendingUpstreamRevocation, RepoError, RepoResult, UpstreamRevocationOutboxRepo};
+use re0auth_api::ports::{
+    PendingUpstreamRevocation, RepoError, RepoResult, UpstreamRevocationOutboxRepo,
+};
 
 use super::MemoryStore;
 

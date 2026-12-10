@@ -216,10 +216,7 @@ pub enum LoginOutcome {
         scopes: Vec<String>,
     },
     /// First-time unknown external identity awaits user confirmation on `/onboarding`.
-    Onboarding {
-        ticket: String,
-        return_to: String,
-    },
+    Onboarding { ticket: String, return_to: String },
     /// The identity was attached to the account that started the flow. No session
     /// is created: the caller already has one.
     IdentityAttached,

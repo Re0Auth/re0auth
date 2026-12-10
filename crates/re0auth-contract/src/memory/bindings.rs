@@ -272,7 +272,9 @@ impl BindingRepo for MemoryStore {
     ) -> RepoResult<Binding> {
         let mut inner = self.lock();
         let (upstream_id, valid) = match inner.bindings.get(id) {
-            Some(binding) if binding.user_id == *user && binding.status != BindingStatus::Revoked => {
+            Some(binding)
+                if binding.user_id == *user && binding.status != BindingStatus::Revoked =>
+            {
                 (binding.upstream_id.clone(), true)
             }
             _ => (String::new(), false),
@@ -321,7 +323,9 @@ impl BindingRepo for MemoryStore {
     }
 
     async fn revoke(&self, id: &BindingId, fact: &SecurityFact, now: Unix) -> RepoResult<()> {
-        self.revoke_with_outbox(id, None, fact, now).await.map(|_| ())
+        self.revoke_with_outbox(id, None, fact, now)
+            .await
+            .map(|_| ())
     }
 
     async fn revoke_with_outbox(
@@ -343,7 +347,12 @@ impl BindingRepo for MemoryStore {
                 binding.status = BindingStatus::Revoked;
                 binding.is_default = false;
                 binding.updated_at = now;
-                (binding.user_id, binding.upstream_id.clone(), was_default, false)
+                (
+                    binding.user_id,
+                    binding.upstream_id.clone(),
+                    was_default,
+                    false,
+                )
             }
         };
         if already_revoked {

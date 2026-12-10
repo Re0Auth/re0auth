@@ -226,25 +226,23 @@ impl AuthService {
                     .approve(&hash, user_id, now)
                     .await
                     .map_err(|error| match error {
-                        RepoError::NotFound | RepoError::Conflict(_) | RepoError::AlreadyConsumed => {
-                            AuthError::DeviceUnavailable
-                        }
+                        RepoError::NotFound
+                        | RepoError::Conflict(_)
+                        | RepoError::AlreadyConsumed => AuthError::DeviceUnavailable,
                         RepoError::Expired => AuthError::TicketExpired,
                         other => AuthError::Repo(other),
                     })?;
             }
             ApprovalDecision::Deny => {
-                self.storage
-                    .device_codes()
-                    .deny(&hash, now)
-                    .await
-                    .map_err(|error| match error {
-                        RepoError::NotFound | RepoError::Conflict(_) | RepoError::AlreadyConsumed => {
-                            AuthError::DeviceUnavailable
-                        }
+                self.storage.device_codes().deny(&hash, now).await.map_err(
+                    |error| match error {
+                        RepoError::NotFound
+                        | RepoError::Conflict(_)
+                        | RepoError::AlreadyConsumed => AuthError::DeviceUnavailable,
                         RepoError::Expired => AuthError::TicketExpired,
                         other => AuthError::Repo(other),
-                    })?;
+                    },
+                )?;
             }
         }
         let action = match decision {

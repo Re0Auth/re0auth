@@ -354,15 +354,15 @@ test('login page onboards first-time user to account and supports bilingual togg
 	await page.getByRole('button', { name: '创建账号并登录' }).click();
 
 	await expect(page).toHaveURL(`${APP}/account`);
-	await expect(page.getByRole('heading', { name: '个人控制台' })).toBeVisible();
-	await expect(page.getByText('Alice')).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Alice' })).toBeVisible();
+	await expect(page.getByRole('tab', { name: /已授权应用/ })).toBeVisible();
 	await expect(page.getByText('暂无已授权应用')).toBeVisible();
 
 	// Bilingual switcher updates UI copy immediately and persists back.
 	await page.getByRole('button', { name: '语言' }).click();
-	await expect(page.getByRole('heading', { name: 'Account Dashboard' })).toBeVisible();
+	await expect(page.getByRole('tab', { name: /Authorized Apps/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Language' }).click();
-	await expect(page.getByRole('heading', { name: '个人控制台' })).toBeVisible();
+	await expect(page.getByRole('tab', { name: /已授权应用/ })).toBeVisible();
 	await context.close();
 });
 
@@ -398,7 +398,7 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 
 	await page.goto('/account');
 	await expect(page.getByText('E2E Client')).toBeVisible();
-	await page.getByRole('button', { name: '撤销授权' }).click();
+	await page.getByRole('button', { name: '撤销授权' }).first().click();
 	await page.locator('dialog').getByRole('button', { name: '撤销授权' }).click();
 	await expect(page.getByText('暂无已授权应用')).toBeVisible();
 
@@ -422,10 +422,10 @@ test('device entry reaches SPA approval and token exchange', async ({ browser, r
 	const page = await context.newPage();
 	await page.goto(`/device?user_code=${encodeURIComponent(device.user_code)}`);
 	await expect(page.getByRole('heading', { name: '设备登录授权' })).toBeVisible();
-	await page.getByRole('button', { name: '登录并继续' }).click();
+	await page.getByRole('link', { name: '登录并继续' }).click();
 	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
 	await expect(page).toHaveURL(/\/device\?user_code=/);
-	await expect(page.getByRole('heading', { name: '确认设备权限' })).toBeVisible();
+	await expect(page.getByText(device.user_code)).toBeVisible();
 	await expect(page.getByText('E2E Device Client')).toBeVisible();
 	await page.getByRole('button', { name: '批准此设备' }).click();
 	await expect(page.getByText('设备已获授权')).toBeVisible();
@@ -450,7 +450,7 @@ test('account connects an upstream, sets account label, and revokes all bindings
 	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 
-	await page.goto('/login?return_to=/account?tab=bindings');
+	await page.goto(`/login?return_to=${encodeURIComponent('/account?tab=bindings')}`);
 	await expect(page.getByRole('heading', { name: '登录 Re0Auth' })).toBeVisible();
 	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
 	await expect(page).toHaveURL(/\/account\?tab=bindings/);
@@ -463,7 +463,7 @@ test('account connects an upstream, sets account label, and revokes all bindings
 	await expect(page.getByText('upstream-player-42')).toBeVisible();
 	await expect(page.getByText('活跃').first()).toBeVisible();
 
-	await page.getByRole('button', { name: '全部解绑' }).click();
+	await page.getByRole('button', { name: '全部解绑' }).first().click();
 	await page.locator('dialog').getByRole('button', { name: '全部解绑' }).click();
 	await expect(page.getByText('upstream-player-42')).toHaveCount(0);
 	await context.close();
@@ -474,11 +474,11 @@ test('account attaches a second login method and keeps the last one', async ({ b
 	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 
-	await page.goto('/login?return_to=/account?tab=security');
+	await page.goto(`/login?return_to=${encodeURIComponent('/account?tab=security')}`);
 	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
 	await expect(page).toHaveURL(/\/account\?tab=security/);
 
-	const detachButtons = page.getByRole('button', { name: '移除' });
+	const detachButtons = page.locator('section').getByRole('button', { name: '移除' });
 	await expect(detachButtons).toHaveCount(1);
 	await expect(detachButtons.first()).toBeDisabled();
 

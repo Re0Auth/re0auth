@@ -215,8 +215,9 @@ impl AuthService {
             .consume(&hash_secret(ticket), now)
             .await
         {
-            Ok(_)
-            | Err(RepoError::NotFound | RepoError::Expired | RepoError::AlreadyConsumed) => Ok(()),
+            Ok(_) | Err(RepoError::NotFound | RepoError::Expired | RepoError::AlreadyConsumed) => {
+                Ok(())
+            }
             Err(error) => Err(AuthError::Repo(error)),
         }
     }

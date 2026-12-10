@@ -240,14 +240,8 @@ fn pending_upstream_revocation_hides_sealed_secret() {
         id: "rev-1".to_string(),
         binding_id: BindingId::new(),
         upstream_id: "phihub".to_string(),
-        sealed: SealedSecret::new(
-            1,
-            vec![0; 12],
-            canary_bytes(),
-            vec![0; 12],
-            canary_bytes(),
-        )
-        .expect("sealed"),
+        sealed: SealedSecret::new(1, vec![0; 12], canary_bytes(), vec![0; 12], canary_bytes())
+            .expect("sealed"),
         attempts: 0,
         next_retry_at: 100,
         last_error: None,

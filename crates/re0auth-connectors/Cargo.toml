@@ -13,7 +13,7 @@ base64.workspace = true
 futures-util.workspace = true
 hkdf.workspace = true
 percent-encoding.workspace = true
-re0auth-api = { version = "0.19.0", path = "../re0auth-api" }
+re0auth-api = { version = "0.20.0", path = "../re0auth-api" }
 re0auth-runtime = { version = "0.3.0", path = "../re0auth-runtime" }
 secrecy.workspace = true
 serde.workspace = true
