@@ -461,7 +461,7 @@ test('account connects an upstream, sets account label, and revokes all bindings
 	await expect(page).toHaveURL(/\/account\?tab=bindings/);
 	await expect(page.getByText('phigros').first()).toBeVisible();
 	await expect(page.getByText('upstream-player-42').first()).toBeVisible();
-	await expect(page.getByText('活跃').first()).toBeVisible();
+	await expect(page.getByText('正常').first()).toBeVisible();
 
 	await page.getByRole('button', { name: '全部解绑' }).first().click();
 	await page.locator('dialog').getByRole('button', { name: '全部解绑' }).click();
