@@ -344,10 +344,10 @@
 							{/if}
 
 							<div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-fg-3">
-								<span class="inline-flex items-center gap-1.5 font-mono">
-									{client.id}
+								<span class="inline-flex items-center gap-1 font-mono">
+									<span>{client.id}</span>
+									<CopyButton value={client.id} iconOnly />
 								</span>
-								<CopyButton value={client.id} />
 								{#if client.homepage_url}
 									<a
 										href={client.homepage_url}

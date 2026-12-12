@@ -1,7 +1,7 @@
 //! Prometheus metrics and exposition.
 
-use std::collections::HashSet;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::RwLock;
 
 use axum::extract::{ConnectInfo, MatchedPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -18,6 +18,27 @@ use crate::AppState;
 
 const BUCKETS: [f64; 6] = [0.005, 0.025, 0.1, 0.5, 1.0, 5.0];
 const MAX_GATEWAY_SERIES: usize = 1024;
+
+#[derive(Default)]
+struct GatewaySeries {
+    by_connector: HashMap<String, HashSet<String>>,
+    total: usize,
+}
+
+impl GatewaySeries {
+    fn contains(&self, connector: &str, resource: &str) -> bool {
+        self.by_connector
+            .get(connector)
+            .is_some_and(|resources| resources.contains(resource))
+    }
+
+    fn insert(&mut self, connector: &str, resource: &str) {
+        let entry = self.by_connector.entry(connector.to_string()).or_default();
+        if entry.insert(resource.to_string()) {
+            self.total += 1;
+        }
+    }
+}
 
 pub struct Metrics {
     registry: Registry,
@@ -38,7 +59,7 @@ pub struct Metrics {
     upstream_capacity_rejected: IntCounterVec,
     upstream_capacity_wait: HistogramVec,
     upstream_rate_limited: IntCounterVec,
-    gateway_series: Mutex<HashSet<(String, String)>>,
+    gateway_series: RwLock<GatewaySeries>,
 }
 
 impl Default for Metrics {
@@ -223,7 +244,7 @@ impl Metrics {
             upstream_capacity_rejected,
             upstream_capacity_wait,
             upstream_rate_limited,
-            gateway_series: Mutex::new(HashSet::new()),
+            gateway_series: RwLock::new(GatewaySeries::default()),
         }
     }
 
@@ -275,29 +296,42 @@ impl Metrics {
     }
 
     pub(crate) fn set_upstream_circuit_state(&self, connector: &str, state: CircuitState) {
-        let connector = self.gateway_pair(connector, "").0;
+        let (connector, _) = self.gateway_labels(connector, "");
         let value = match state {
             CircuitState::Open => 2.0,
             CircuitState::HalfOpen => 1.0,
             CircuitState::Closed => 0.0,
         };
         self.upstream_circuit_state
-            .with_label_values(&[&connector])
+            .with_label_values(&[connector])
             .set(value);
     }
 
-    /// Keeps the gateway labels bounded even when the path is caller-controlled.
-    pub(crate) fn gateway_pair(&self, connector: &str, resource: &str) -> (String, String) {
+    fn gateway_labels<'a>(&self, connector: &'a str, resource: &'a str) -> (&'a str, &'a str) {
+        {
+            let seen = self
+                .gateway_series
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if seen.contains(connector, resource) {
+                return (connector, resource);
+            }
+            if seen.total >= MAX_GATEWAY_SERIES {
+                return ("other", "other");
+            }
+        }
         let mut seen = self
             .gateway_series
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pair = (connector.to_string(), resource.to_string());
-        if seen.len() >= MAX_GATEWAY_SERIES && !seen.contains(&pair) {
-            return ("other".to_string(), "other".to_string());
+        if seen.contains(connector, resource) {
+            return (connector, resource);
         }
-        seen.insert(pair.clone());
-        pair
+        if seen.total >= MAX_GATEWAY_SERIES {
+            return ("other", "other");
+        }
+        seen.insert(connector, resource);
+        (connector, resource)
     }
 
     #[must_use]
@@ -312,77 +346,77 @@ impl Metrics {
 
 impl re0auth_api::ports::GatewayObserver for Metrics {
     fn cache_hit(&self, connector: &str, resource: &str) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.gateway_cache_hits
-            .with_label_values(&[&connector, &resource])
+            .with_label_values(&[connector, resource])
             .inc();
     }
 
     fn cache_miss(&self, connector: &str, resource: &str) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.gateway_cache_misses
-            .with_label_values(&[&connector, &resource])
+            .with_label_values(&[connector, resource])
             .inc();
     }
 
     fn upstream_request(&self, connector: &str, resource: &str, outcome: &str, seconds: f64) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.upstream_duration
-            .with_label_values(&[&connector, &resource, outcome])
+            .with_label_values(&[connector, resource, outcome])
             .observe(seconds);
     }
 
     fn upstream_retry(&self, connector: &str, resource: &str, reason: &str) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.upstream_retries
-            .with_label_values(&[&connector, &resource, reason])
+            .with_label_values(&[connector, resource, reason])
             .inc();
     }
 
     fn upstream_circuit_state(&self, connector: &str, state: &str) {
-        let connector = self.gateway_pair(connector, "").0;
+        let (connector, _) = self.gateway_labels(connector, "");
         let value = match state {
             "open" => 2.0,
             "half_open" => 1.0,
             _ => 0.0,
         };
         self.upstream_circuit_state
-            .with_label_values(&[&connector])
+            .with_label_values(&[connector])
             .set(value);
     }
 
     fn upstream_circuit_trip(&self, connector: &str) {
-        let connector = self.gateway_pair(connector, "").0;
+        let (connector, _) = self.gateway_labels(connector, "");
         self.upstream_circuit_trips
-            .with_label_values(&[&connector])
+            .with_label_values(&[connector])
             .inc();
     }
 
     fn upstream_inflight(&self, connector: &str, delta: i64) {
-        let connector = self.gateway_pair(connector, "").0;
+        let (connector, _) = self.gateway_labels(connector, "");
         self.upstream_inflight
-            .with_label_values(&[&connector])
+            .with_label_values(&[connector])
             .add(delta as f64);
     }
 
     fn upstream_capacity_rejected(&self, connector: &str, resource: &str) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.upstream_capacity_rejected
-            .with_label_values(&[&connector, &resource])
+            .with_label_values(&[connector, resource])
             .inc();
     }
 
     fn upstream_capacity_wait(&self, connector: &str, seconds: f64) {
-        let connector = self.gateway_pair(connector, "").0;
+        let (connector, _) = self.gateway_labels(connector, "");
         self.upstream_capacity_wait
-            .with_label_values(&[&connector])
+            .with_label_values(&[connector])
             .observe(seconds);
     }
 
     fn upstream_rate_limited(&self, connector: &str, resource: &str) {
-        let (connector, resource) = self.gateway_pair(connector, resource);
+        let (connector, resource) = self.gateway_labels(connector, resource);
         self.upstream_rate_limited
-            .with_label_values(&[&connector, &resource])
+            .with_label_values(&[connector, resource])
             .inc();
     }
 }
@@ -399,37 +433,40 @@ pub(crate) async fn layer(
     request: axum::http::Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let method = request.method().as_str().to_string();
-    let path = request.uri().path().to_string();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+    let method = request.method().clone();
+    let matched_path = request.extensions().get::<MatchedPath>().cloned();
+    let route = matched_path.as_ref().map_or("unknown", MatchedPath::as_str);
+    let gateway_path = (route != "unknown")
+        .then(|| gateway_path_labels(request.uri().path()))
+        .flatten()
+        .map(|(connector, resource)| (connector.to_string(), resource.to_string()));
     let started = std::time::Instant::now();
     let response = next.run(request).await;
-    let status = response.status().as_u16().to_string();
+    let status_code = response.status();
+    let status = status_code.as_str();
     if route != "/metrics" {
         state.metrics.inc(
             "http_requests_total",
-            &[("route", &route), ("method", &method), ("status", &status)],
+            &[
+                ("route", route),
+                ("method", method.as_str()),
+                ("status", status),
+            ],
         );
         state.metrics.observe(
             "http_request_duration_seconds",
             started.elapsed().as_secs_f64(),
-            &[("route", &route), ("method", &method)],
+            &[("route", route), ("method", method.as_str())],
         );
     }
-    if route != "unknown"
-        && let Some((connector, resource)) = gateway_path_labels(&path)
-    {
-        let (connector_label, resource_label) = state.metrics.gateway_pair(connector, resource);
+    if let Some((connector, resource)) = &gateway_path {
+        let (connector_label, resource_label) = state.metrics.gateway_labels(connector, resource);
         state.metrics.inc(
             "gateway_requests_total",
             &[
-                ("connector", &connector_label),
-                ("resource", &resource_label),
-                ("status", &status),
+                ("connector", connector_label),
+                ("resource", resource_label),
+                ("status", status),
             ],
         );
         // A 503 can mean circuit open OR the in-flight byte budget being full.
@@ -438,7 +475,7 @@ pub(crate) async fn layer(
             let circuit = gateway.circuit_state(connector);
             state
                 .metrics
-                .set_upstream_circuit_state(&connector_label, circuit);
+                .set_upstream_circuit_state(connector_label, circuit);
             state.metrics.gauge(
                 "circuit_breaker_open",
                 if circuit == CircuitState::Open {
@@ -446,7 +483,7 @@ pub(crate) async fn layer(
                 } else {
                     0.0
                 },
-                &[("connector", &connector_label)],
+                &[("connector", connector_label)],
             );
         }
     }
@@ -556,11 +593,11 @@ mod tests {
     fn gateway_series_are_bounded() {
         let metrics = Metrics::new();
         for index in 0..=MAX_GATEWAY_SERIES {
-            let _ = metrics.gateway_pair(&format!("connector-{index}"), "resource");
+            let _ = metrics.gateway_labels(&format!("connector-{index}"), "resource");
         }
         assert_eq!(
-            metrics.gateway_pair("overflow", "resource"),
-            ("other".to_string(), "other".to_string())
+            metrics.gateway_labels("overflow", "resource"),
+            ("other", "other")
         );
     }
 }

@@ -21,7 +21,7 @@
 </svelte:head>
 
 <SiteLayout>
-	<section class="mx-auto max-w-3xl py-8 sm:py-14">
+	<section class="max-w-3xl py-6 sm:py-12">
 		<div
 			class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-fg-2"
 		>

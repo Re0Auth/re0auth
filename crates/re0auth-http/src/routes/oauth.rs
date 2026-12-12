@@ -113,19 +113,28 @@ pub(crate) struct JwksDocument {
 )]
 pub(crate) async fn jwks(State(state): State<AppState>) -> Result<Response, ApiError> {
     let raw = state.oauth.jwks();
-    let document: JwksDocument = serde_json::from_str(&raw).map_err(|_| {
-        problem_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "server_error",
-            "the signing keys could not be read",
-        )
-    })?;
+    let already_validated = state
+        .jwks_validated
+        .read()
+        .is_ok_and(|cached| cached.as_deref() == Some(raw.as_str()));
+    if !already_validated {
+        let _: JwksDocument = serde_json::from_str(&raw).map_err(|_| {
+            problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "the signing keys could not be read",
+            )
+        })?;
+        if let Ok(mut cached) = state.jwks_validated.write() {
+            *cached = Some(raw.clone());
+        }
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/json"),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
-        Json(document),
+        raw,
     )
         .into_response())
 }

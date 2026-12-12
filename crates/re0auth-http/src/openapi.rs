@@ -8,8 +8,10 @@
 
 use std::fmt::Write as _;
 
-use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use utoipa::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
@@ -232,9 +234,13 @@ pub struct ApiDoc;
     tag = "gateway",
     responses((status = 200, description = "The deployment-specific OpenAPI document."))
 )]
-pub(crate) async fn serve_document(State(state): State<AppState>) -> Json<Value> {
-    let base = serde_json::to_value(document()).expect("the document serialises");
-    Json(augment_document(base, &state.catalog))
+pub(crate) async fn serve_document(State(state): State<AppState>) -> Response {
+    let bytes = state.openapi_json.get_or_init(|| {
+        let base = serde_json::to_value(document()).expect("the document serialises");
+        let augmented = augment_document(base, &state.catalog);
+        Bytes::from(serde_json::to_vec(&augmented).expect("the augmented document serialises"))
+    });
+    ([(header::CONTENT_TYPE, "application/json")], bytes.clone()).into_response()
 }
 
 /// Adds one concrete GET path per public resource and removes the generic

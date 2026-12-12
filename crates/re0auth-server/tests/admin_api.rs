@@ -642,14 +642,16 @@ async fn principals_resolve_a_session_and_user_exactly_once() {
     let app = build_app(true, true).await;
     let counts = app.query_counts.as_ref().expect("query counts");
 
+    // Session and user are each read once per request; `touch` is throttled
+    // within 60s of `last_seen_at` to avoid concurrent write amplification.
     let (status, body) = get(&app, "/api/me", &app.user_cookie).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(counts.snapshot(), (1, 1, 1));
+    assert_eq!(counts.snapshot(), (1, 0, 1));
 
     counts.reset();
     let (status, body) = get(&app, "/api/admin/stats", &app.admin_cookie).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(counts.snapshot(), (1, 1, 1));
+    assert_eq!(counts.snapshot(), (1, 0, 1));
 
     counts.reset();
     let (status, _, _) = send(&app, Method::GET, "/api/me", None, None, None, None).await;

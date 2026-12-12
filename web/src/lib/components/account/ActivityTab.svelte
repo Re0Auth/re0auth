@@ -27,26 +27,28 @@
 			<table class="w-full text-left text-sm">
 				<thead class="border-b border-border bg-bg text-xs font-medium text-fg-3">
 					<tr>
-						<th class="px-4 py-2.5">{t('account.activity.colAction')}</th>
-						<th class="px-4 py-2.5">{t('account.activity.colTarget')}</th>
-						<th class="px-4 py-2.5">{t('account.activity.colOutcome')}</th>
-						<th class="px-4 py-2.5 text-right">{t('account.activity.colTime')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('account.activity.colAction')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('account.activity.colTarget')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('account.activity.colOutcome')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5 text-right">{t('account.activity.colTime')}</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-border">
 					{#each items as row (row.id)}
 						<tr class="hover:bg-hover">
-							<td class="px-4 py-3 font-medium text-fg">
+							<td class="whitespace-nowrap px-4 py-3 font-medium text-fg">
 								<code class="mono text-xs">{row.action}</code>
 							</td>
 							<td class="px-4 py-3 text-fg-2">
-								<code class="mono text-xs">{row.target}</code>
+								<code class="mono block max-w-[320px] truncate text-xs" title={row.target}>
+									{row.target}
+								</code>
 							</td>
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={row.outcome} />
 							</td>
 							<td
-								class="px-4 py-3 text-right text-xs text-fg-3"
+								class="whitespace-nowrap px-4 py-3 text-right text-xs text-fg-3"
 								title={formatDateTime(row.occurred_at)}
 							>
 								{formatRelative(row.occurred_at)}

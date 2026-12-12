@@ -1,14 +1,23 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { Globe, KeyRound, Menu, Monitor, Moon, Sun, X } from 'lucide-svelte';
 	import { apiGet, meSchema, type Me } from '#lib/api.ts';
 	import { getLocale, setLocale, t } from '#lib/i18n.ts';
 
 	type ThemeMode = 'light' | 'dark' | 'system';
 
+	let {
+		width = 'default'
+	}: {
+		width?: 'default' | 'wide';
+	} = $props();
+
 	let me = $state<Me | null>(null);
 	let open = $state(false);
 	let mode = $state<ThemeMode>('system');
+
+	const containerClass = $derived(width === 'wide' ? 'max-w-[1440px]' : 'max-w-6xl');
 
 	onMount(async () => {
 		mode = (document.documentElement.dataset.themeMode as ThemeMode) ?? 'system';
@@ -38,10 +47,17 @@
 	function toggleLocale(): void {
 		setLocale(getLocale() === 'zh-CN' ? 'en' : 'zh-CN');
 	}
+
+	function isNavActive(href: string): boolean {
+		const current = page.url.pathname;
+		return current === href || current.startsWith(`${href}/`);
+	}
 </script>
 
 <header class="sticky top-0 z-40 border-b border-border bg-bg/85 backdrop-blur-md">
-	<nav class="mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
+	<nav
+		class="mx-auto flex h-14 {containerClass} items-center justify-between gap-4 px-4 sm:px-6 lg:px-8"
+	>
 		<div class="flex items-center gap-6">
 			<a href="/" class="flex items-center gap-2 text-sm font-semibold tracking-tight text-fg">
 				<span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-fg">
@@ -52,27 +68,35 @@
 
 			<div class="hidden items-center gap-1 sm:flex">
 				<a
-					class="rounded-md px-2.5 py-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+					class="rounded-md px-2.5 py-1.5 text-sm transition-colors {isNavActive('/about')
+						? 'bg-hover font-medium text-fg'
+						: 'text-fg-2 hover:bg-hover hover:text-fg'}"
 					href="/about"
 				>
 					{t('site.nav.about')}
 				</a>
 				<a
-					class="rounded-md px-2.5 py-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+					class="rounded-md px-2.5 py-1.5 text-sm transition-colors {isNavActive('/device')
+						? 'bg-hover font-medium text-fg'
+						: 'text-fg-2 hover:bg-hover hover:text-fg'}"
 					href="/device"
 				>
 					{t('site.nav.device')}
 				</a>
 				{#if me}
 					<a
-						class="rounded-md px-2.5 py-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+						class="rounded-md px-2.5 py-1.5 text-sm transition-colors {isNavActive('/account')
+							? 'bg-hover font-medium text-fg'
+							: 'text-fg-2 hover:bg-hover hover:text-fg'}"
 						href="/account"
 					>
 						{t('site.nav.account')}
 					</a>
 					{#if me.user.role === 'admin'}
 						<a
-							class="rounded-md px-2.5 py-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+							class="rounded-md px-2.5 py-1.5 text-sm transition-colors {isNavActive('/admin')
+								? 'bg-hover font-medium text-fg'
+								: 'text-fg-2 hover:bg-hover hover:text-fg'}"
 							href="/admin"
 						>
 							{t('site.nav.admin')}
@@ -117,8 +141,8 @@
 					class="hidden items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg transition-colors hover:border-border-strong sm:inline-flex"
 					href="/account"
 				>
-					<span class="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true"></span>
-					<span class="max-w-32 truncate">{me.user.display_name}</span>
+					<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
+					<span class="max-w-48 truncate">{me.user.display_name}</span>
 				</a>
 			{/if}
 

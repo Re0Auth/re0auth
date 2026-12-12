@@ -152,6 +152,24 @@ impl AuditRepo for SqliteStore {
         if records.is_empty() {
             return Ok((0, Vec::new()));
         }
+
+        // Fast path: write the whole batch in one transaction without per-row
+        // SAVEPOINT overhead; only on failure do we retry row-by-row with
+        // SAVEPOINTs so valid telemetry rows are not rolled back by one bad row.
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let mut fast_failed = false;
+        for record in records {
+            if append_with_executor(record, &mut *tx).await.is_err() {
+                fast_failed = true;
+                break;
+            }
+        }
+        if !fast_failed {
+            tx.commit().await.map_err(db_error)?;
+            return Ok((records.len() as u64, Vec::new()));
+        }
+        let _ = tx.rollback().await;
+
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         let mut appended = 0;
         let mut failures = Vec::new();

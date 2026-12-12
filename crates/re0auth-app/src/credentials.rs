@@ -159,6 +159,13 @@ struct LoadedCredential {
     sealed: SealedSecret,
 }
 
+const LOCK_SWEEP_INTERVAL: usize = 256;
+
+struct LockTable {
+    entries: HashMap<BindingId, Weak<tokio::sync::Mutex<()>>>,
+    inserts_since_sweep: usize,
+}
+
 /// Loads, refreshes, and compare-and-swaps one binding's credential.
 pub struct BindingCredentialService {
     storage: Arc<dyn Storage>,
@@ -166,7 +173,7 @@ pub struct BindingCredentialService {
     auth: Arc<dyn ConnectorRefresh>,
     sealer: Arc<dyn SecretSealer>,
     clock: Arc<dyn Clock>,
-    locks: Mutex<HashMap<BindingId, Weak<tokio::sync::Mutex<()>>>>,
+    locks: Mutex<LockTable>,
 }
 
 impl BindingCredentialService {
@@ -184,18 +191,25 @@ impl BindingCredentialService {
             auth,
             sealer,
             clock,
-            locks: Mutex::new(HashMap::new()),
+            locks: Mutex::new(LockTable {
+                entries: HashMap::new(),
+                inserts_since_sweep: 0,
+            }),
         }
     }
 
     fn lock_for(&self, id: BindingId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().expect("credential locks");
-        if let Some(lock) = locks.get(&id).and_then(Weak::upgrade) {
+        if let Some(lock) = locks.entries.get(&id).and_then(Weak::upgrade) {
             return lock;
         }
-        locks.retain(|_, lock| lock.strong_count() > 0);
+        locks.inserts_since_sweep += 1;
+        if locks.inserts_since_sweep >= LOCK_SWEEP_INTERVAL {
+            locks.entries.retain(|_, lock| lock.strong_count() > 0);
+            locks.inserts_since_sweep = 0;
+        }
         let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(id, Arc::downgrade(&lock));
+        locks.entries.insert(id, Arc::downgrade(&lock));
         lock
     }
 

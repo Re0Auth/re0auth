@@ -669,14 +669,16 @@ impl AuthService {
             .find_active(&id_hash, now)
             .await?
             .ok_or(AuthError::LoginRequired)?;
-        self.storage
-            .sessions()
-            .touch(&id_hash, now, now + session_idle_ttl(now))
-            .await
-            .map_err(|error| match error {
-                RepoError::NotFound | RepoError::Revoked => AuthError::LoginRequired,
-                other => AuthError::Repo(other),
-            })?;
+        if should_touch_session(session.last_seen_at, session.idle_expires_at, now) {
+            self.storage
+                .sessions()
+                .touch(&id_hash, now, now + session_idle_ttl(now))
+                .await
+                .map_err(|error| match error {
+                    RepoError::NotFound | RepoError::Revoked => AuthError::LoginRequired,
+                    other => AuthError::Repo(other),
+                })?;
+        }
         let user = self
             .storage
             .users()
@@ -1304,6 +1306,13 @@ pub(crate) fn display_name(identity: &re0auth_api::idp::IdpIdentity) -> String {
     }
 }
 
+const SESSION_TOUCH_INTERVAL_SECS: i64 = 60;
+
+fn should_touch_session(last_seen_at: i64, idle_expires_at: i64, now: i64) -> bool {
+    now.saturating_sub(last_seen_at) >= SESSION_TOUCH_INTERVAL_SECS
+        || idle_expires_at <= now.saturating_add(SESSION_TOUCH_INTERVAL_SECS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,6 +1366,15 @@ mod tests {
         );
         assert_eq!(device_user_code("/device").unwrap(), None);
         assert_eq!(device_user_code("/account").unwrap(), None);
+    }
+
+    #[test]
+    fn session_touch_throttles_within_interval() {
+        let now = 1_000_000;
+        assert!(!should_touch_session(now, now + 3_600, now));
+        assert!(!should_touch_session(now - 59, now + 3_600, now));
+        assert!(should_touch_session(now - 60, now + 3_600, now));
+        assert!(should_touch_session(now, now + 60, now));
     }
 }
 

@@ -464,7 +464,11 @@ pub(crate) async fn me_catalog(
     SessionPrincipal(_context): SessionPrincipal,
 ) -> Result<Response, ApiError> {
     Ok(no_store(
-        Json(state.catalog.as_ref().clone()).into_response(),
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            state.catalog_json.clone(),
+        )
+            .into_response(),
     ))
 }
 

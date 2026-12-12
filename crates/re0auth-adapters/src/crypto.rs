@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, bail};
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
@@ -46,7 +46,7 @@ pub struct SigningKey {
     /// `jsonwebtoken::encode` re-parses the DER on every call; holding the key
     /// pair removes that work from the token path.
     key_pair: KeyPair,
-    decoding: DecodingKey,
+    decoding: Arc<DecodingKey>,
 }
 
 impl std::fmt::Debug for SigningKey {
@@ -141,7 +141,7 @@ impl SigningKey {
             }),
         };
         let public_jwk_json = serde_json::to_string(&public_jwk).context("serialize public JWK")?;
-        let decoding = DecodingKey::from_rsa_der(public_der.as_ref());
+        let decoding = Arc::new(DecodingKey::from_rsa_der(public_der.as_ref()));
 
         Ok(Self {
             record: SigningKeyRecord {
@@ -187,11 +187,13 @@ impl SigningKey {
 
 /// A key set that can sign with the newest key and verify with any of them.
 pub struct RsaTokenSigner {
-    issuer: String,
-    access_aud: String,
+    access_validation: Validation,
+    ticket_validation: Validation,
     /// Keyed by `kid`. `BTreeMap` so the JWKS output is stable across restarts,
     /// which keeps response caching and diffing sane.
     keys: RwLock<BTreeMap<String, SigningKey>>,
+    /// Cached serialized JWKS document; refreshed only on key rotation or purge.
+    jwks_json: RwLock<String>,
     /// Which key new tokens are signed with.
     active: RwLock<Option<String>>,
     /// Where newly generated private keys are written.
@@ -203,7 +205,7 @@ pub struct RsaTokenSigner {
 impl std::fmt::Debug for RsaTokenSigner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RsaTokenSigner")
-            .field("issuer", &self.issuer)
+            .field("issuer", &self.access_validation.iss)
             .field("keys", &self.keys.read().map(|k| k.len()).unwrap_or(0))
             .finish_non_exhaustive()
     }
@@ -290,10 +292,15 @@ impl RsaTokenSigner {
             .max_by_key(|key| (key.record.activated_at, key.record.kid.clone()))
             .map(|key| key.record.kid.clone());
 
+        let access_validation = build_validation(&issuer, &access_aud);
+        let ticket_validation = build_validation(&issuer, &issuer);
+        let jwks_json = RwLock::new(build_jwks_json(&keys));
+
         Ok(Self {
-            issuer,
-            access_aud,
+            access_validation,
+            ticket_validation,
             keys: RwLock::new(keys),
+            jwks_json,
             active: RwLock::new(active),
             key_dir,
             configured: path.to_path_buf(),
@@ -341,6 +348,11 @@ impl RsaTokenSigner {
                 .write()
                 .map_err(|_| anyhow::anyhow!("signing key lock poisoned"))?;
             keys.insert(record.kid.clone(), key);
+            let mut jwks_json = self
+                .jwks_json
+                .write()
+                .map_err(|_| anyhow::anyhow!("jwks cache lock poisoned"))?;
+            *jwks_json = build_jwks_json(&keys);
         }
         let previous = self
             .active
@@ -378,6 +390,11 @@ impl RsaTokenSigner {
             if keys.remove(kid).is_none() {
                 anyhow::bail!("unknown signing key {kid}");
             }
+            let mut jwks_json = self
+                .jwks_json
+                .write()
+                .map_err(|_| anyhow::anyhow!("jwks cache lock poisoned"))?;
+            *jwks_json = build_jwks_json(&keys);
         }
         let rotated = self.key_dir.join(format!("{kid}.pem"));
         if rotated.exists() {
@@ -414,7 +431,7 @@ impl RsaTokenSigner {
     ///
     /// A token whose `kid` is unknown is rejected rather than tried against every
     /// key: signature verification is not a search problem.
-    fn decoding_for(&self, token: &str) -> Re0Result<DecodingKey> {
+    fn decoding_for(&self, token: &str) -> Re0Result<Arc<DecodingKey>> {
         let kid = jsonwebtoken::decode_header(token)
             .map_err(internal)?
             .kid
@@ -424,9 +441,30 @@ impl RsaTokenSigner {
             .read()
             .map_err(|_| internal("signing key lock poisoned"))?;
         keys.get(&kid)
-            .map(|key| key.decoding.clone())
+            .map(|key| Arc::clone(&key.decoding))
             .ok_or_else(|| internal(format!("unknown kid {kid}")))
     }
+}
+
+fn build_jwks_json(keys: &BTreeMap<String, SigningKey>) -> String {
+    // `JwkSet` is what verifiers parse into, so building it directly keeps
+    // the served document in the same shape they expect. A record whose
+    // stored JSON cannot be read is skipped rather than aborting the whole
+    // set: one corrupt row must not take every key offline.
+    let keys: Vec<Jwk> = keys
+        .values()
+        .filter_map(|key| serde_json::from_str(&key.record.public_jwk_json).ok())
+        .collect();
+    let set = jsonwebtoken::jwk::JwkSet { keys };
+    serde_json::to_string(&set).unwrap_or_else(|_| "{\"keys\":[]}".to_string())
+}
+
+fn build_validation(issuer: &str, audience: &str) -> Validation {
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&[issuer]);
+    validation.set_audience(&[audience]);
+    validation.validate_exp = true;
+    validation
 }
 
 fn internal(error: impl std::fmt::Display) -> Re0Error {
@@ -475,12 +513,8 @@ impl TokenSigner for RsaTokenSigner {
 
     fn verify_access(&self, token: &str) -> Re0Result<AccessTokenClaims> {
         let decoding = self.decoding_for(token)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.set_audience(&[self.access_aud.as_str()]);
-        validation.validate_exp = true;
-        let decoded =
-            decode::<AccessTokenClaims>(token, &decoding, &validation).map_err(internal)?;
+        let decoded = decode::<AccessTokenClaims>(token, &decoding, &self.access_validation)
+            .map_err(internal)?;
         // INV-TOKEN-01: access tokens and id_tokens are not interchangeable.
         if decoded.claims.token_use != ACCESS_TOKEN_USE {
             return Err(internal("wrong token use"));
@@ -493,12 +527,8 @@ impl TokenSigner for RsaTokenSigner {
 
     fn verify_approval_ticket(&self, token: &str) -> Re0Result<ApprovalTicketClaims> {
         let decoding = self.decoding_for(token)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.set_audience(&[self.issuer.as_str()]);
-        validation.validate_exp = true;
-        let decoded =
-            decode::<ApprovalTicketClaims>(token, &decoding, &validation).map_err(internal)?;
+        let decoded = decode::<ApprovalTicketClaims>(token, &decoding, &self.ticket_validation)
+            .map_err(internal)?;
         if decoded.claims.token_use != APPROVAL_TICKET_USE {
             return Err(internal("wrong token use"));
         }
@@ -509,17 +539,10 @@ impl TokenSigner for RsaTokenSigner {
     }
 
     fn jwks(&self) -> String {
-        // `JwkSet` is what verifiers parse into, so building it directly keeps
-        // the served document in the same shape they expect. A record whose
-        // stored JSON cannot be read is skipped rather than aborting the whole
-        // set: one corrupt row must not take every key offline.
-        let keys: Vec<Jwk> = self
-            .records()
-            .iter()
-            .filter_map(|record| serde_json::from_str(&record.public_jwk_json).ok())
-            .collect();
-        let set = jsonwebtoken::jwk::JwkSet { keys };
-        serde_json::to_string(&set).unwrap_or_else(|_| "{\"keys\":[]}".to_string())
+        self.jwks_json
+            .read()
+            .map(|cached| cached.clone())
+            .unwrap_or_else(|_| "{\"keys\":[]}".to_string())
     }
 }
 

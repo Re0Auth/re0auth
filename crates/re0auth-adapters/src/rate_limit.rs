@@ -17,6 +17,7 @@
 use std::num::NonZeroU32;
 use std::ops::Add;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use governor::clock::{Clock as GovernorClock, Reference};
@@ -140,6 +141,8 @@ struct LaneLimiter {
     limiter: KeyedLimiter,
     burst: u64,
     window_secs: u64,
+    last_known_len: AtomicUsize,
+    adds_since_sync: AtomicUsize,
 }
 
 type KeyedLimiter =
@@ -186,6 +189,8 @@ fn build(quota: LaneQuota, clock: Arc<dyn Clock>) -> LaneLimiter {
         limiter: Governor::new(quota, DashMapStateStore::default(), PortClock::new(clock)),
         burst: u64::from(burst.get()),
         window_secs,
+        last_known_len: AtomicUsize::new(0),
+        adds_since_sync: AtomicUsize::new(0),
     }
 }
 
@@ -194,17 +199,36 @@ impl RateLimiter for GovernorLimiter {
         let lane_limiter = self.limiter(lane);
         // Last-resort memory bound: governor's store never evicts on its own,
         // and an IPv6 scanner can keep inserting fresh keys between prunes.
-        if lane_limiter.limiter.len() >= MAX_KEYS_PER_LANE {
-            // Drop quiet keys first; if the flood is still at the ceiling,
-            // refuse new keys instead of growing without bound. Existing keys
-            // keep their budgets, and the caller gets a normal 429.
-            lane_limiter.limiter.retain_recent();
-            if lane_limiter.limiter.len() >= MAX_KEYS_PER_LANE {
-                return RateDecision::Deny {
-                    retry_after_secs: 1,
-                    limit: lane_limiter.burst,
-                    window_secs: lane_limiter.window_secs,
-                };
+        // Avoid calling `DashMap::len()` on every request because it locks every shard.
+        let prev_adds = lane_limiter.adds_since_sync.fetch_add(1, Ordering::Relaxed);
+        if lane_limiter
+            .last_known_len
+            .load(Ordering::Relaxed)
+            .saturating_add(prev_adds)
+            >= MAX_KEYS_PER_LANE
+        {
+            let current = lane_limiter.limiter.len();
+            if current >= MAX_KEYS_PER_LANE {
+                // Drop quiet keys first; if the flood is still at the ceiling,
+                // refuse new keys instead of growing without bound. Existing keys
+                // keep their budgets, and the caller gets a normal 429.
+                lane_limiter.limiter.retain_recent();
+                let after = lane_limiter.limiter.len();
+                lane_limiter.last_known_len.store(after, Ordering::Relaxed);
+                if after >= MAX_KEYS_PER_LANE {
+                    lane_limiter.adds_since_sync.store(0, Ordering::Relaxed);
+                    return RateDecision::Deny {
+                        retry_after_secs: 1,
+                        limit: lane_limiter.burst,
+                        window_secs: lane_limiter.window_secs,
+                    };
+                }
+                lane_limiter.adds_since_sync.store(1, Ordering::Relaxed);
+            } else {
+                lane_limiter
+                    .last_known_len
+                    .store(current, Ordering::Relaxed);
+                lane_limiter.adds_since_sync.store(1, Ordering::Relaxed);
             }
         }
         match lane_limiter.limiter.check_key(&key.to_string()) {
@@ -229,7 +253,10 @@ impl RateLimiter for GovernorLimiter {
         for lane in [&self.unauthenticated, &self.authenticated, &self.per_user] {
             let before = lane.limiter.len();
             lane.limiter.retain_recent();
-            dropped += before.saturating_sub(lane.limiter.len());
+            let after = lane.limiter.len();
+            lane.last_known_len.store(after, Ordering::Relaxed);
+            lane.adds_since_sync.store(0, Ordering::Relaxed);
+            dropped += before.saturating_sub(after);
         }
         dropped
     }

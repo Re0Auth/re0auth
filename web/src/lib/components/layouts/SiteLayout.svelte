@@ -6,17 +6,23 @@
 	let {
 		width = 'default',
 		children
-	}: { width?: 'narrow' | 'default'; children: Snippet } = $props();
+	}: { width?: 'narrow' | 'default' | 'wide'; children: Snippet } = $props();
 
-	const container = $derived(width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl');
+	const container = $derived.by(() => {
+		if (width === 'narrow') return 'max-w-4xl py-10 sm:py-12';
+		if (width === 'wide') return 'max-w-[1440px] py-6 sm:py-8';
+		return 'max-w-6xl py-8 sm:py-12';
+	});
+
+	const chromeWidth = $derived<'default' | 'wide'>(width === 'wide' ? 'wide' : 'default');
 </script>
 
 <div class="flex min-h-dvh flex-col bg-bg text-fg">
-	<SiteHeader />
+	<SiteHeader width={chromeWidth} />
 	<main class="flex-1">
-		<div class="mx-auto {container} px-4 py-12 sm:py-16">
+		<div class="mx-auto {container} px-4 sm:px-6 lg:px-8">
 			{@render children()}
 		</div>
 	</main>
-	<SiteFooter />
+	<SiteFooter width={chromeWidth} />
 </div>

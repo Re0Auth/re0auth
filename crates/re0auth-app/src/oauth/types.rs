@@ -2,7 +2,15 @@
 use serde::{Deserialize, Serialize};
 
 use re0auth_api::ports::MissingBinding;
-use re0auth_api::{ClientId, Unix};
+use re0auth_api::{ClientId, Unix, UserId};
+
+#[derive(Clone, Debug)]
+pub struct VerifiedGatewayToken {
+    pub user_id: UserId,
+    pub granted_scopes: String,
+    pub client_id: String,
+    pub raw_access: bool,
+}
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct TokenResponse {

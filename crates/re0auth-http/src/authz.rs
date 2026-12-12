@@ -57,6 +57,7 @@ pub(crate) struct GatewayIdentity {
     pub(crate) user_id: re0auth_api::UserId,
     pub(crate) granted_scopes: String,
     pub(crate) client_id: String,
+    pub(crate) raw_access: bool,
 }
 
 pub(crate) async fn gateway_identity(
@@ -67,15 +68,21 @@ pub(crate) async fn gateway_identity(
     charge_unauthenticated(state, &state.client_address(peer, headers), Shape::Problem)?;
     let token = bearer_token(headers)
         .ok_or_else(|| oauth_error(OAuthError::InvalidToken, Shape::Problem))?;
-    let (user_id, granted_scopes, client_id) = state
+    let verified = state
         .oauth
         .verify_gateway_token(&token)
         .await
         .map_err(|error| oauth_error(error, Shape::Problem))?;
-    charge(state, Lane::Authenticated, &client_id, Shape::Problem)?;
+    charge(
+        state,
+        Lane::Authenticated,
+        &verified.client_id,
+        Shape::Problem,
+    )?;
     Ok(GatewayIdentity {
-        user_id,
-        granted_scopes,
-        client_id,
+        user_id: verified.user_id,
+        granted_scopes: verified.granted_scopes,
+        client_id: verified.client_id,
+        raw_access: verified.raw_access,
     })
 }

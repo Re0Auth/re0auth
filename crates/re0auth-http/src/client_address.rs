@@ -130,12 +130,15 @@ fn right_most_forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
 /// rather than dangerous.
 fn hop_address(hop: &str) -> Option<IpAddr> {
     let bare = hop.trim_matches('"');
-    if let Ok(address) = bare.trim_matches(['[', ']']).parse::<IpAddr>() {
+    if let Ok(address) = bare.parse::<IpAddr>() {
         return Some(address);
     }
-    // `host:port`, where the host may itself be a bracketed v6 literal.
-    let (host, _port) = bare.rsplit_once(':')?;
-    host.trim_matches(['[', ']']).parse().ok()
+    if let Some(inner) = bare.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().ok().map(IpAddr::V6);
+    }
+    bare.parse::<std::net::SocketAddr>()
+        .ok()
+        .map(|socket| socket.ip())
 }
 
 #[cfg(test)]
@@ -288,6 +291,22 @@ mod tests {
             resolve("::1".parse().expect("ip"), &headers("::1"), &trusted),
             "::1"
         );
+    }
+
+    #[test]
+    fn a_non_numeric_or_out_of_range_port_is_rejected() {
+        let trusted = [ProxyRange::parse("10.0.0.0/8").expect("range")];
+        for bad in [
+            "198.51.100.7:notaport",
+            "198.51.100.7:99999",
+            "198.51.100.7:",
+        ] {
+            assert_eq!(
+                resolve("10.0.0.5".parse().expect("ip"), &headers(bad), &trusted),
+                "10.0.0.5",
+                "{bad}"
+            );
+        }
     }
 
     /// Families that are not mapped views of each other stay apart: an operator

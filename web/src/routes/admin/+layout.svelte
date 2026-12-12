@@ -54,7 +54,7 @@
 	<title>{t('admin.title')} — {t('site.brand')}</title>
 </svelte:head>
 
-<SiteLayout>
+<SiteLayout width="wide">
 	{#if gate === 'checking'}
 		<div class="surface-card p-6">
 			<div class="flex items-center gap-3">
@@ -100,7 +100,9 @@
 		</div>
 	{:else}
 		<div class="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
-			<aside class="w-full shrink-0 lg:sticky lg:top-20 lg:w-52">
+			<aside
+				class="w-full shrink-0 lg:sticky lg:top-20 lg:w-56 lg:border-r lg:border-border lg:pr-6"
+			>
 				<div class="mb-3 flex items-center justify-between lg:mb-4">
 					<h1 class="text-base font-semibold tracking-tight text-fg">
 						{t('admin.title')}

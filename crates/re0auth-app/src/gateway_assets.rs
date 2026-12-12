@@ -346,6 +346,9 @@ fn mp3_signature(prefix: &[u8], eof: bool) -> MagicStatus {
     if prefix.len() >= 3 && &prefix[..3] == b"ID3" {
         return MagicStatus::Valid;
     }
+    if !eof && prefix.len() < 3 && b"ID3".starts_with(prefix) {
+        return MagicStatus::Incomplete;
+    }
     if prefix.len() < 2 {
         return if eof {
             MagicStatus::Invalid
@@ -353,7 +356,13 @@ fn mp3_signature(prefix: &[u8], eof: bool) -> MagicStatus {
             MagicStatus::Incomplete
         };
     }
-    if prefix[0] == 0xFF && prefix[1] & 0xE0 == 0xE0 {
+    // Raw MPEG audio frame sync: 11 sync bits (`0xFFE0`), non-reserved MPEG
+    // version (`(b1 & 0x18) != 0x08`), and non-reserved layer (`(b1 & 0x06) != 0x00`).
+    if prefix[0] == 0xFF
+        && (prefix[1] & 0xE0) == 0xE0
+        && (prefix[1] & 0x18) != 0x08
+        && (prefix[1] & 0x06) != 0x00
+    {
         MagicStatus::Valid
     } else {
         MagicStatus::Invalid
@@ -649,6 +658,7 @@ mod tests {
         for (kind, bytes) in [
             ("audio/mpeg", b"ID3".as_slice()),
             ("audio/mpeg", &[0xFF, 0xFB, 0x90]),
+            ("audio/mpeg", &[0xFF, 0xF3, 0x00]),
             ("audio/ogg", b"OggS".as_slice()),
             ("audio/flac", b"fLaC".as_slice()),
             ("audio/wav", b"RIFFxxxxWAVE".as_slice()),
@@ -659,6 +669,12 @@ mod tests {
                 validate_magic_prefix(kind, bytes, true),
                 MagicStatus::Valid,
                 "{kind}"
+            );
+        }
+        for reserved in [&[0xFF, 0xE0][..], &[0xFF, 0xE8][..]] {
+            assert_eq!(
+                validate_magic_prefix("audio/mpeg", reserved, true),
+                MagicStatus::Invalid
             );
         }
         assert_eq!(

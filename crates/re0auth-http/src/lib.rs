@@ -22,10 +22,11 @@ mod routes;
 mod static_assets;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
@@ -74,6 +75,9 @@ pub struct AppState {
     pub gateway: Option<Arc<GatewayService>>,
     /// Runtime catalog derived from `[[connectors]]`; empty when none are configured.
     pub catalog: Arc<catalog::Catalog>,
+    catalog_json: Bytes,
+    openapi_json: Arc<OnceLock<Bytes>>,
+    jwks_validated: Arc<RwLock<Option<String>>>,
     /// Starts and completes binding flows. Absent when no connector declares an
     /// authorization endpoint, in which case the routes answer 404 rather than
     /// pretending binding is available.
@@ -104,11 +108,16 @@ pub struct AppState {
 impl AppState {
     #[must_use]
     pub fn new(oauth: OAuthService, auth: AuthService) -> Self {
+        let catalog = Arc::new(catalog::Catalog::default());
+        let catalog_json = serialize_catalog(&catalog);
         Self {
             oauth: Arc::new(oauth),
             auth: Arc::new(auth),
             gateway: None,
-            catalog: Arc::new(catalog::Catalog::default()),
+            catalog,
+            catalog_json,
+            openapi_json: Arc::new(OnceLock::new()),
+            jwks_validated: Arc::new(RwLock::new(None)),
             binding: None,
             admin: None,
             rate: Arc::new(re0auth_api::rate::Unlimited),
@@ -134,6 +143,8 @@ impl AppState {
 
     #[must_use]
     pub fn with_catalog(mut self, catalog: Arc<catalog::Catalog>) -> Self {
+        self.catalog_json = serialize_catalog(&catalog);
+        self.openapi_json = Arc::new(OnceLock::new());
         self.catalog = catalog;
         self
     }
@@ -178,6 +189,10 @@ impl AppState {
     fn client_address(&self, peer: SocketAddr, headers: &HeaderMap) -> String {
         client_address::resolve(peer.ip(), headers, &self.trusted_proxies)
     }
+}
+
+fn serialize_catalog(catalog: &catalog::Catalog) -> Bytes {
+    Bytes::from(serde_json::to_vec(catalog).expect("catalog serializes"))
 }
 
 pub fn router(state: AppState) -> Router {

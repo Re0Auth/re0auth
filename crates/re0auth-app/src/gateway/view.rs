@@ -167,46 +167,81 @@ impl CachedView {
     }
 }
 
-pub(super) fn page_body(
+fn local_page_range(
     pagination: &Pagination,
     spec: &PaginationSpec,
-    items: &[Value],
-    upstream_cursor: Option<String>,
-) -> Result<PageBody, GatewayError> {
-    match spec.mode {
-        PaginationMode::UpstreamCursor => Ok(PageBody {
-            items: items.to_vec(),
-            next_cursor: upstream_cursor.map(|cursor| encode_cursor("u", &cursor)),
-        }),
-        PaginationMode::LocalOffset => {
-            if items.len() > spec.max_local_items {
-                return Err(GatewayError::ContractChanged(format!(
-                    "local pagination list exceeds max_local_items ({})",
-                    spec.max_local_items
-                )));
-            }
-            let limit = usize::try_from(
-                pagination
-                    .limit
-                    .unwrap_or(DEFAULT_PAGE_LIMIT)
-                    .min(spec.max_limit),
-            )
-            .map_err(|_| GatewayError::Internal)?;
-            let offset = match &pagination.cursor {
-                None => 0,
-                Some(raw) => decode_cursor(raw, "o")?
-                    .parse::<usize>()
-                    .map_err(|_| GatewayError::InvalidParameter("cursor is invalid"))?,
-            };
-            let start = offset.min(items.len());
-            let end = start.saturating_add(limit).min(items.len());
-            let next_cursor = (end < items.len()).then(|| encode_cursor("o", &end.to_string()));
-            Ok(PageBody {
-                items: items[start..end].to_vec(),
-                next_cursor,
-            })
-        }
+    total_items: usize,
+) -> Result<(usize, usize, Option<String>), GatewayError> {
+    if total_items > spec.max_local_items {
+        return Err(GatewayError::ContractChanged(format!(
+            "local pagination list exceeds max_local_items ({})",
+            spec.max_local_items
+        )));
     }
+    let limit = usize::try_from(
+        pagination
+            .limit
+            .unwrap_or(DEFAULT_PAGE_LIMIT)
+            .min(spec.max_limit),
+    )
+    .map_err(|_| GatewayError::Internal)?;
+    let offset = match &pagination.cursor {
+        None => 0,
+        Some(raw) => decode_cursor(raw, "o")?
+            .parse::<usize>()
+            .map_err(|_| GatewayError::InvalidParameter("cursor is invalid"))?,
+    };
+    let start = offset.min(total_items);
+    let end = start.saturating_add(limit).min(total_items);
+    let next_cursor = (end < total_items).then(|| encode_cursor("o", &end.to_string()));
+    Ok((start, end, next_cursor))
+}
+
+pub(super) fn normalized_list_body(
+    upstream: &str,
+    endpoint: &str,
+    request: &GatewayRequest<'_>,
+    spec: &ResourceSpec,
+    snapshot: &CachedView,
+) -> Result<Vec<u8>, GatewayError> {
+    let page_spec = pagination_spec(spec);
+    let mut out = Vec::with_capacity(256 + snapshot.data.len());
+    push_envelope_prefix(
+        &mut out,
+        upstream,
+        endpoint,
+        snapshot.fetched_at,
+        request.correlation_id,
+    )?;
+    out.extend_from_slice(br#"{"items":"#);
+    let next_cursor = match page_spec.mode {
+        PaginationMode::UpstreamCursor => {
+            if !snapshot.data.trim_ascii().starts_with(b"[") {
+                return Err(GatewayError::Internal);
+            }
+            out.extend_from_slice(&snapshot.data);
+            snapshot
+                .next_cursor
+                .as_deref()
+                .map(|cursor| encode_cursor("u", cursor))
+        }
+        PaginationMode::LocalOffset => {
+            let items: Vec<Value> =
+                serde_json::from_slice(&snapshot.data).map_err(|_| GatewayError::Internal)?;
+            let (start, end, next_cursor) = local_page_range(
+                &effective_pagination(spec, request),
+                &page_spec,
+                items.len(),
+            )?;
+            serde_json::to_writer(&mut out, &items[start..end])
+                .map_err(|_| GatewayError::Internal)?;
+            next_cursor
+        }
+    };
+    out.extend_from_slice(br#","next_cursor":"#);
+    serde_json::to_writer(&mut out, &next_cursor).map_err(|_| GatewayError::Internal)?;
+    out.extend_from_slice(b"}}");
+    Ok(out)
 }
 
 pub(super) fn encode_cursor(mode: &str, value: &str) -> String {
@@ -227,9 +262,27 @@ pub(super) fn decode_cursor(raw: &str, expected_mode: &str) -> Result<String, Ga
     value["c"].as_str().map(str::to_string).ok_or_else(invalid)
 }
 
+fn push_envelope_prefix(
+    out: &mut Vec<u8>,
+    upstream: &str,
+    endpoint: &str,
+    fetched_at: i64,
+    request_id: Option<&str>,
+) -> Result<(), GatewayError> {
+    use std::io::Write as _;
+    out.extend_from_slice(br#"{"upstream":"#);
+    serde_json::to_writer(&mut *out, upstream).map_err(|_| GatewayError::Internal)?;
+    out.extend_from_slice(br#","endpoint":"#);
+    serde_json::to_writer(&mut *out, endpoint).map_err(|_| GatewayError::Internal)?;
+    let _ = write!(out, r#","fetched_at":{fetched_at},"request_id":"#);
+    serde_json::to_writer(&mut *out, &request_id).map_err(|_| GatewayError::Internal)?;
+    out.extend_from_slice(br#","stability":"declared","data":"#);
+    Ok(())
+}
+
 /// Builds the envelope around already-encoded view bytes.
 ///
-/// String fields go through `serde_json::to_string`; the data is valid JSON by
+/// String fields go through `serde_json::to_writer`; the data is valid JSON by
 /// construction (it was serialised once on the way into the cache).
 pub(super) fn envelope_raw(
     upstream: &str,
@@ -238,19 +291,8 @@ pub(super) fn envelope_raw(
     request_id: Option<&str>,
     data: &[u8],
 ) -> Result<Vec<u8>, GatewayError> {
-    let upstream = serde_json::to_string(upstream).map_err(|_| GatewayError::Internal)?;
-    let endpoint = serde_json::to_string(endpoint).map_err(|_| GatewayError::Internal)?;
-    let request_id = match request_id {
-        Some(id) => serde_json::to_string(id).map_err(|_| GatewayError::Internal)?,
-        None => "null".to_string(),
-    };
     let mut out = Vec::with_capacity(128 + data.len());
-    out.extend_from_slice(
-        format!(
-            r#"{{"upstream":{upstream},"endpoint":{endpoint},"fetched_at":{fetched_at},"request_id":{request_id},"stability":"declared","data":"#
-        )
-        .as_bytes(),
-    );
+    push_envelope_prefix(&mut out, upstream, endpoint, fetched_at, request_id)?;
     out.extend_from_slice(data);
     out.push(b'}');
     Ok(out)
@@ -260,6 +302,27 @@ pub(super) fn envelope_raw(
 mod pagination_tests {
     use super::*;
     use crate::gateway::{GatewayError, Pagination};
+
+    fn page_body(
+        pagination: &Pagination,
+        spec: &PaginationSpec,
+        items: &[Value],
+        upstream_cursor: Option<String>,
+    ) -> Result<PageBody, GatewayError> {
+        match spec.mode {
+            PaginationMode::UpstreamCursor => Ok(PageBody {
+                items: items.to_vec(),
+                next_cursor: upstream_cursor.map(|cursor| encode_cursor("u", &cursor)),
+            }),
+            PaginationMode::LocalOffset => {
+                let (start, end, next_cursor) = local_page_range(pagination, spec, items.len())?;
+                Ok(PageBody {
+                    items: items[start..end].to_vec(),
+                    next_cursor,
+                })
+            }
+        }
+    }
 
     #[test]
     fn local_cursor_is_versioned_and_bounded() {
@@ -347,5 +410,74 @@ mod pagination_tests {
         assert_eq!(page.items.len(), 10);
         assert_eq!(page.items[0]["index"], 0);
         assert!(page.next_cursor.is_some());
+    }
+
+    #[test]
+    fn normalized_list_body_matches_envelope_shape_for_both_modes() {
+        let request = GatewayRequest {
+            user_id: re0auth_api::UserId::new(),
+            client_id: "client",
+            granted_scopes: &[],
+            connector_id: crate::gateway::connector_id_for_name("phigros"),
+            resource: "scores",
+            params: &std::collections::BTreeMap::new(),
+            binding_id: None,
+            raw: false,
+            correlation_id: Some("req-1"),
+            pagination: Pagination {
+                limit: Some(1),
+                cursor: None,
+            },
+        };
+        let local_spec = ResourceSpec::new("scores", "/scores").expect("spec");
+        let snapshot = CachedView {
+            fetched_at: 42,
+            next_cursor: None,
+            data: bytes::Bytes::from_static(br#"[{"a":1},{"a":2}]"#),
+        };
+        let local_bytes =
+            normalized_list_body("phigros", "scores", &request, &local_spec, &snapshot)
+                .expect("local body");
+        let local_json: Value = serde_json::from_slice(&local_bytes).expect("valid json");
+        assert_eq!(local_json["upstream"], "phigros");
+        assert_eq!(local_json["endpoint"], "scores");
+        assert_eq!(local_json["fetched_at"], 42);
+        assert_eq!(local_json["request_id"], "req-1");
+        assert_eq!(local_json["stability"], "declared");
+        assert_eq!(local_json["data"]["items"], serde_json::json!([{"a": 1}]));
+        assert!(local_json["data"]["next_cursor"].as_str().is_some());
+
+        let mut upstream_spec = ResourceSpec::new("scores", "/scores").expect("spec");
+        upstream_spec.pagination = Some(PaginationSpec {
+            mode: PaginationMode::UpstreamCursor,
+            cursor_param: "page".to_string(),
+            limit_param: "limit".to_string(),
+            next_cursor_path: Some(re0auth_api::view::JsonPath::parse("$.next").expect("path")),
+            total_path: None,
+            max_limit: 100,
+            max_local_items: 100,
+        });
+        let upstream_snapshot = CachedView {
+            fetched_at: 99,
+            next_cursor: Some("cur-2".to_string()),
+            data: bytes::Bytes::from_static(br#"[{"b":2}]"#),
+        };
+        let upstream_bytes = normalized_list_body(
+            "phigros",
+            "scores",
+            &request,
+            &upstream_spec,
+            &upstream_snapshot,
+        )
+        .expect("upstream body");
+        let upstream_json: Value = serde_json::from_slice(&upstream_bytes).expect("valid json");
+        assert_eq!(
+            upstream_json["data"]["items"],
+            serde_json::json!([{"b": 2}])
+        );
+        let cursor = upstream_json["data"]["next_cursor"]
+            .as_str()
+            .expect("cursor");
+        assert_eq!(decode_cursor(cursor, "u").expect("cursor"), "cur-2");
     }
 }

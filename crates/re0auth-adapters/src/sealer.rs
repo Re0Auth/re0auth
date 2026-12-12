@@ -38,11 +38,10 @@ type Nonce12 = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
 pub struct AesGcmSealer {
     current_version: u32,
-    /// Keyed by version. `current_version` is always present; retired keys are
-    /// kept so records written before a rotation can still be opened and
-    /// re-wrapped. Dropping a retired key is what makes its records unreadable,
-    /// so it must happen only after a rotation reports `failed == 0`.
-    keys: std::collections::BTreeMap<u32, Zeroizing<[u8; KEY_LEN]>>,
+    /// Pre-derived KEK ciphers keyed by version. `current_version` is always
+    /// present; retired keys are kept so records written before a rotation can
+    /// still be opened and re-wrapped.
+    ciphers: std::collections::BTreeMap<u32, Aes256Gcm>,
     random: std::sync::Arc<dyn Random>,
 }
 
@@ -74,7 +73,7 @@ impl AesGcmSealer {
         if current_version == 0 {
             anyhow::bail!("the current encryption key version must be greater than zero");
         }
-        let mut parsed = std::collections::BTreeMap::new();
+        let mut ciphers = std::collections::BTreeMap::new();
         for (version, master_hex) in keys {
             if version == 0 {
                 anyhow::bail!("encryption key version 0 is not allowed");
@@ -94,18 +93,21 @@ impl AesGcmSealer {
             }
             let mut key = Zeroizing::new([0u8; KEY_LEN]);
             key.copy_from_slice(bytes.as_slice());
-            if parsed.insert(version, key).is_some() {
+            let kek = derive_kek(&key, version);
+            let cipher = Aes256Gcm::new_from_slice(kek.as_ref())
+                .map_err(|_| anyhow::anyhow!("invalid AES-256 key for version {version}"))?;
+            if ciphers.insert(version, cipher).is_some() {
                 anyhow::bail!("encryption key version {version} was configured twice");
             }
         }
-        if !parsed.contains_key(&current_version) {
+        if !ciphers.contains_key(&current_version) {
             anyhow::bail!(
                 "the current encryption key (version {current_version}) must be configured"
             );
         }
         Ok(Self {
             current_version,
-            keys: parsed,
+            ciphers,
             random,
         })
     }
@@ -168,16 +170,14 @@ impl AesGcmSealer {
         )
     }
 
-    /// The cipher for a given key version, or an error naming the version.
-    fn cipher(&self, key_version: u32) -> Re0Result<Aes256Gcm> {
-        let master = self.keys.get(&key_version).ok_or_else(|| {
+    /// The pre-derived cipher for a given key version, or an error naming the version.
+    fn cipher(&self, key_version: u32) -> Re0Result<&Aes256Gcm> {
+        self.ciphers.get(&key_version).ok_or_else(|| {
             Re0Error::Internal(format!(
                 "no encryption key is configured for version {key_version}; \
                  declare it as a retired key and run the rotation again"
             ))
-        })?;
-        let kek = derive_kek(master, key_version);
-        Aes256Gcm::new_from_slice(kek.as_ref()).map_err(|_| internal("invalid AES-256 key"))
+        })
     }
 }
 
@@ -194,8 +194,8 @@ fn derive_kek(master: &Zeroizing<[u8; KEY_LEN]>, key_version: u32) -> Zeroizing<
     kek
 }
 
-fn aad(binding: &BindingId) -> Vec<u8> {
-    binding.0.as_bytes().to_vec()
+fn aad(binding: &BindingId) -> [u8; 16] {
+    *binding.0.as_bytes()
 }
 
 fn internal(message: &str) -> Re0Error {

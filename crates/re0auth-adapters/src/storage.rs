@@ -94,7 +94,8 @@ impl SqliteStore {
             .pragma(
                 "mmap_size",
                 (u64::from(options.mmap_size_mb) * 1024 * 1024).to_string(),
-            );
+            )
+            .pragma("temp_store", "MEMORY");
 
         if memory {
             // An in-memory database is private to one connection; a second one
@@ -115,7 +116,7 @@ impl SqliteStore {
 
         let pool = SqlitePoolOptions::new()
             .max_connections(if memory { 1 } else { options.pool_size.max(1) })
-            .min_connections(if memory { 1 } else { 0 })
+            .min_connections(1)
             // Idle connections are kept: single-binary deployments are low
             // traffic, and reconnecting costs more than holding the handle.
             .idle_timeout(None)

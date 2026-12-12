@@ -8,12 +8,12 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 use re0auth_api::BindingId;
 use re0auth_api::connector::AssetResponse;
 use re0auth_api::rate::Lane;
-use re0auth_app::gateway::{GatewayRequest, Pagination};
+use re0auth_app::gateway::{GatewayRequest, Pagination, VerifiedCaller};
 use uuid::Uuid;
 
 use crate::authz::{GatewayIdentity, gateway_identity};
@@ -46,9 +46,13 @@ pub(crate) async fn list_upstreams(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Json<Catalog>, ApiError> {
+) -> Result<Response, ApiError> {
     require_catalog_token(&state, addr, &headers).await?;
-    Ok(Json(state.catalog.as_ref().clone()))
+    Ok((
+        [(header::CONTENT_TYPE, "application/json")],
+        state.catalog_json.clone(),
+    )
+        .into_response())
 }
 
 /// `GET /api/v1/upstreams/{connector}/{resource}/schema`: the declared data schema.
@@ -190,6 +194,7 @@ pub(crate) async fn fetch_asset(
         user_id,
         granted_scopes,
         client_id,
+        raw_access,
     } = gateway_identity(&state, addr, &headers).await?;
     charge(
         &state,
@@ -206,7 +211,7 @@ pub(crate) async fn fetch_asset(
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok());
     let asset = gateway
-        .fetch_asset(
+        .fetch_asset_verified(
             GatewayRequest {
                 user_id,
                 client_id: &client_id,
@@ -220,6 +225,7 @@ pub(crate) async fn fetch_asset(
                 pagination: Pagination::default(),
             },
             accept,
+            VerifiedCaller { raw_access },
         )
         .await
         .map_err(|error| match error {
@@ -435,6 +441,7 @@ async fn fetch(
         user_id,
         granted_scopes,
         client_id,
+        raw_access,
     } = gateway_identity(&state, addr, &headers).await?;
     charge(
         &state,
@@ -448,18 +455,21 @@ async fn fetch(
         .map(ToString::to_string)
         .collect();
     let payload = gateway
-        .fetch(GatewayRequest {
-            user_id,
-            client_id: &client_id,
-            granted_scopes: &scopes,
-            connector_id,
-            resource: &resource,
-            binding_id,
-            raw,
-            correlation_id: request_id::of(&headers),
-            params,
-            pagination,
-        })
+        .fetch_verified(
+            GatewayRequest {
+                user_id,
+                client_id: &client_id,
+                granted_scopes: &scopes,
+                connector_id,
+                resource: &resource,
+                binding_id,
+                raw,
+                correlation_id: request_id::of(&headers),
+                params,
+                pagination,
+            },
+            VerifiedCaller { raw_access },
+        )
         .await
         .map_err(gateway_error)?;
     // The broker already limits and labels the body; accept the label only if it

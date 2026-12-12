@@ -11,7 +11,7 @@
 		type AdminUser,
 		type Me
 	} from '#lib/api.ts';
-	import { formatTime } from '#lib/admin/format.ts';
+	import { formatTime, shortId } from '#lib/admin/format.ts';
 	import CopyButton from '#lib/components/ui/CopyButton.svelte';
 	import EmptyState from '#lib/components/ui/EmptyState.svelte';
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
@@ -117,11 +117,11 @@
 			<table class="w-full border-collapse text-left text-sm">
 				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
 					<tr>
-						<th class="px-4 py-2.5">{t('admin.users.member')}</th>
-						<th class="px-4 py-2.5">{t('admin.users.role')}</th>
-						<th class="px-4 py-2.5">{t('admin.users.status')}</th>
-						<th class="px-4 py-2.5">{t('admin.users.createdAt')}</th>
-						<th class="px-4 py-2.5 text-right">{t('common.viewDetails')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.users.member')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.users.role')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.users.status')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.users.createdAt')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5 text-right">{t('common.viewDetails')}</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-border/70">
@@ -130,37 +130,37 @@
 						{@const guardLastAdmin = isLastActiveAdmin(user)}
 						{@const cannotDemoteOrBan = isSelf || guardLastAdmin}
 						<tr class="transition-colors hover:bg-hover/40">
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<div class="flex items-center gap-2">
 									<span class="font-medium text-fg">{user.display_name}</span>
 									{#if isSelf}
 										<span
-											class="rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent"
+											class="shrink-0 whitespace-nowrap rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent"
 										>
 											{t('admin.users.selfBadge')}
 										</span>
 									{/if}
 								</div>
-								<div class="mt-1 flex items-center gap-1.5 font-mono text-xs text-fg-3">
-									<span>{user.id}</span>
-									<CopyButton value={user.id} />
+								<div class="mt-1 flex items-center gap-1 font-mono text-xs text-fg-3">
+									<span title={user.id}>{shortId(user.id)}</span>
+									<CopyButton value={user.id} iconOnly />
 								</div>
 							</td>
 
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={user.role} />
 							</td>
 
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={user.status} />
 							</td>
 
-							<td class="px-4 py-3 text-xs text-fg-2">
+							<td class="whitespace-nowrap px-4 py-3 text-xs text-fg-2">
 								{formatTime(user.created_at)}
 							</td>
 
-							<td class="px-4 py-3">
-								<div class="flex flex-wrap items-center justify-end gap-1.5">
+							<td class="whitespace-nowrap px-4 py-3">
+								<div class="flex items-center justify-end gap-1.5">
 									<a
 										class="btn-secondary compact"
 										href={`/admin/bindings?user=${encodeURIComponent(user.id)}`}

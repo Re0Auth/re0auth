@@ -11,7 +11,7 @@
 		triggerKillswitch,
 		type AdminBinding
 	} from '#lib/api.ts';
-	import { formatTime } from '#lib/admin/format.ts';
+	import { formatTime, shortId } from '#lib/admin/format.ts';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/ui/CopyButton.svelte';
 	import EmptyState from '#lib/components/ui/EmptyState.svelte';
@@ -180,7 +180,7 @@
 		</button>
 	</div>
 
-	<form class="surface-card grid gap-3 p-4 sm:grid-cols-4" onsubmit={applyFilter}>
+	<form class="surface-card grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-[1fr_1fr_160px_auto]" onsubmit={applyFilter}>
 		<div>
 			<label class="mb-1 block text-xs font-medium text-fg-2" for="bind-user">
 				{t('admin.bindings.userFilter')}
@@ -234,18 +234,18 @@
 			<table class="w-full border-collapse text-left text-sm">
 				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
 					<tr>
-						<th class="px-4 py-2.5">{t('admin.bindings.upstreamFilter')}</th>
-						<th class="px-4 py-2.5">{t('admin.bindings.userFilter')}</th>
-						<th class="px-4 py-2.5">{t('admin.bindings.upstreamUser')}</th>
-						<th class="px-4 py-2.5">{t('admin.bindings.statusFilter')}</th>
-						<th class="px-4 py-2.5">{t('admin.bindings.updatedAt')}</th>
-						<th class="px-4 py-2.5 text-right">{t('common.revoke')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.bindings.upstreamFilter')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.bindings.userFilter')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.bindings.upstreamUser')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.bindings.statusFilter')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.bindings.updatedAt')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5 text-right">{t('common.revoke')}</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-border/70">
 					{#each items as binding (binding.id)}
 						<tr class="transition-colors hover:bg-hover/40">
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<span class="font-medium text-fg">{binding.connector}</span>
 								{#if binding.last_error_code}
 									<p class="mt-0.5 font-mono text-[11px] text-danger">
@@ -253,22 +253,22 @@
 									</p>
 								{/if}
 							</td>
-							<td class="px-4 py-3">
-								<div class="flex items-center gap-1.5 font-mono text-xs text-fg-2">
-									<span>{binding.user_id}</span>
-									<CopyButton value={binding.user_id} />
+							<td class="whitespace-nowrap px-4 py-3">
+								<div class="flex items-center gap-1 font-mono text-xs text-fg-2">
+									<span title={binding.user_id}>{shortId(binding.user_id)}</span>
+									<CopyButton value={binding.user_id} iconOnly />
 								</div>
 							</td>
-							<td class="px-4 py-3 font-mono text-xs text-fg-2">
+							<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-2">
 								{binding.upstream_user_id ?? t('common.none')}
 							</td>
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={binding.status} />
 							</td>
-							<td class="px-4 py-3 text-xs text-fg-2">
+							<td class="whitespace-nowrap px-4 py-3 text-xs text-fg-2">
 								{formatTime(binding.updated_at)}
 							</td>
-							<td class="px-4 py-3 text-right">
+							<td class="whitespace-nowrap px-4 py-3 text-right">
 								<button
 									type="button"
 									class="btn-danger compact"

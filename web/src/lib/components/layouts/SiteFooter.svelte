@@ -1,11 +1,19 @@
 <script lang="ts">
 	import { KeyRound } from 'lucide-svelte';
 	import { getLocale, setLocale, t, type Locale } from '#lib/i18n.ts';
+
+	let {
+		width = 'default'
+	}: {
+		width?: 'default' | 'wide';
+	} = $props();
+
+	const containerClass = $derived(width === 'wide' ? 'max-w-[1440px]' : 'max-w-6xl');
 </script>
 
 <footer class="border-t border-border bg-bg">
 	<div
-		class="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-8 text-xs text-fg-3 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+		class="mx-auto flex {containerClass} flex-col gap-4 px-4 py-6 text-xs text-fg-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8"
 	>
 		<div class="flex items-center gap-2">
 			<KeyRound size={13} strokeWidth={1.8} aria-hidden="true" />

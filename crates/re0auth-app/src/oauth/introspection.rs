@@ -2,6 +2,49 @@
 use super::*;
 
 impl OAuthService {
+    pub(super) async fn verify_bearer_state(
+        &self,
+        claims: &AccessTokenClaims,
+        scopes: &[String],
+        banned_error: OAuthError,
+    ) -> Result<(User, Client), OAuthError> {
+        let family = Uuid::parse_str(&claims.family_id)
+            .map(FamilyId)
+            .map_err(|_| OAuthError::InvalidToken)?;
+        let user_id = Uuid::parse_str(&claims.sub)
+            .map(UserId)
+            .map_err(|_| OAuthError::InvalidToken)?;
+        let client_id = Uuid::parse_str(&claims.client_id)
+            .map(ClientId)
+            .map_err(|_| OAuthError::InvalidToken)?;
+        let now = self.clock.now();
+        let (denied, user, client, consent) = tokio::try_join!(
+            self.storage
+                .access_tokens()
+                .is_denied(&claims.jti, &family, now),
+            self.storage.users().get(&user_id),
+            self.storage.clients().get(&client_id),
+            self.storage.consents().find(&user_id, &client_id),
+        )
+        .map_err(map_repo)?;
+        if denied {
+            return Err(OAuthError::InvalidToken);
+        }
+        let user = user.ok_or(OAuthError::InvalidToken)?;
+        if user.status == UserStatus::Banned {
+            return Err(banned_error);
+        }
+        let client = client.ok_or(OAuthError::InvalidToken)?;
+        if client.status != ClientStatus::Approved {
+            return Err(OAuthError::InvalidToken);
+        }
+        let consent = consent.ok_or(OAuthError::InvalidToken)?;
+        if consent.version != claims.consent_version || !scope::is_subset(scopes, &consent.scopes) {
+            return Err(OAuthError::InvalidToken);
+        }
+        Ok((user, client))
+    }
+
     /// RFC 7662: a protected resource asks whether a token is still valid.
     ///
     /// The caller is a client, so only tokens issued to that same client can be

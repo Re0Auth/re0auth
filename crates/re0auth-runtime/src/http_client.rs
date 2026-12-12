@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::de::DeserializeOwned;
@@ -42,6 +42,9 @@ const DEFAULT_MAX_BODY: usize = 4 * 1024 * 1024;
 
 /// 单次上游调用的默认上限；可被配置覆盖。
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(10);
+const MAX_DNS_CACHE_ENTRIES: usize = 256;
 
 /// The longest an upstream `Retry-After` is allowed to hold us.
 ///
@@ -123,13 +126,20 @@ pub struct GuardedClient {
     /// the cached client is only reused while it points at the address the
     /// guard just vetted. Rebuilding on change costs one handshake, which is
     /// what an unpinned client would pay anyway.
-    clients: Arc<Mutex<HashMap<String, PinnedClient>>>,
+    clients: Arc<RwLock<HashMap<String, PinnedClient>>>,
+    dns_cache: Arc<RwLock<HashMap<String, HashMap<u16, CachedDns>>>>,
 }
 
 #[derive(Debug)]
 struct PinnedClient {
     pinned: Vec<SocketAddr>,
     client: reqwest::Client,
+}
+
+#[derive(Debug)]
+struct CachedDns {
+    addresses: Vec<IpAddr>,
+    expires_at: Instant,
 }
 
 /// Outbound identity sent with every request.
@@ -199,7 +209,8 @@ impl GuardedClient {
             max_body: DEFAULT_MAX_BODY,
             timeout: DEFAULT_TIMEOUT,
             trust,
-            clients: Arc::new(Mutex::new(HashMap::new())),
+            clients: Arc::new(RwLock::new(HashMap::new())),
+            dns_cache: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -215,6 +226,43 @@ impl GuardedClient {
         self
     }
 
+    async fn resolve_vetted(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, OutboundDenied> {
+        let now = Instant::now();
+        if let Ok(cache) = self.dns_cache.read()
+            && let Some(entry) = cache.get(host).and_then(|ports| ports.get(&port))
+            && entry.expires_at > now
+        {
+            return Ok(entry.addresses.clone());
+        }
+
+        let resolved = lookup_host((host, port))
+            .await
+            .map_err(|_| OutboundDenied::NoAddress)?;
+        let addresses: Vec<IpAddr> = resolved.map(|socket| socket.ip()).collect();
+        check_addresses(&addresses, self.policy)?;
+
+        if let Ok(mut cache) = self.dns_cache.write() {
+            let total: usize = cache.values().map(HashMap::len).sum();
+            if total >= MAX_DNS_CACHE_ENTRIES {
+                cache.retain(|_, ports| {
+                    ports.retain(|_, entry| entry.expires_at > now);
+                    !ports.is_empty()
+                });
+                if cache.values().map(HashMap::len).sum::<usize>() >= MAX_DNS_CACHE_ENTRIES {
+                    cache.clear();
+                }
+            }
+            cache.entry(host.to_string()).or_default().insert(
+                port,
+                CachedDns {
+                    addresses: addresses.clone(),
+                    expires_at: now + DNS_CACHE_TTL,
+                },
+            );
+        }
+        Ok(addresses)
+    }
+
     /// Resolves, vets, then pins the chosen address so DNS cannot be rebound
     /// between the check and the connection.
     pub async fn vet(&self, raw: &str) -> Result<(Url, Vec<SocketAddr>), OutboundDenied> {
@@ -226,18 +274,16 @@ impl GuardedClient {
             .ok_or(OutboundDenied::NoAddress)?;
 
         let addresses: Vec<IpAddr> = if let Ok(literal) = host.parse::<IpAddr>() {
-            vec![literal]
+            let addresses = vec![literal];
+            check_addresses(&addresses, self.policy)?;
+            addresses
         } else {
-            let resolved = lookup_host((host, port))
-                .await
-                .map_err(|_| OutboundDenied::NoAddress)?;
-            resolved.map(|socket| socket.ip()).collect()
+            self.resolve_vetted(host, port).await?
         };
 
         // Every address is vetted; all of them are pinned, not just the first.
         // Pinning one of a rotating A-set rebuilt the client (and dropped the
         // pool) on every request.
-        check_addresses(&addresses, self.policy)?;
         let pinned = addresses
             .iter()
             .map(|address| SocketAddr::new(*address, port))
@@ -254,13 +300,14 @@ impl GuardedClient {
     fn client_for(&self, url: &Url, pinned: &[SocketAddr]) -> anyhow::Result<reqwest::Client> {
         let host = url.host_str().context("vetted URL lost its host")?;
 
-        let mut clients = self
-            .clients
-            .lock()
-            .map_err(|_| anyhow::anyhow!("outbound client cache is poisoned"))?;
-
-        if let Some(client) = cached_client(&clients, host, pinned) {
-            return Ok(client);
+        {
+            let clients = self
+                .clients
+                .read()
+                .map_err(|_| anyhow::anyhow!("outbound client cache is poisoned"))?;
+            if let Some(client) = cached_client(&clients, host, pinned) {
+                return Ok(client);
+            }
         }
 
         let client = reqwest::Client::builder()
@@ -275,6 +322,13 @@ impl GuardedClient {
             .build()
             .context("build pinned HTTP client")?;
 
+        let mut clients = self
+            .clients
+            .write()
+            .map_err(|_| anyhow::anyhow!("outbound client cache is poisoned"))?;
+        if let Some(existing) = cached_client(&clients, host, pinned) {
+            return Ok(existing);
+        }
         clients.insert(
             host.to_string(),
             PinnedClient {
@@ -878,6 +932,7 @@ pub type SharedGuard = Arc<GuardedClient>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn preview_drops_credentials_and_stays_bounded() {
@@ -1201,13 +1256,13 @@ mod tests {
     }
 
     fn cached_hosts(client: &GuardedClient) -> usize {
-        client.clients.lock().expect("cache lock").len()
+        client.clients.read().expect("cache lock").len()
     }
 
     fn cached_pin(client: &GuardedClient, host: &str) -> Option<Vec<SocketAddr>> {
         client
             .clients
-            .lock()
+            .read()
             .expect("cache lock")
             .get(host)
             .map(|entry| entry.pinned.clone())

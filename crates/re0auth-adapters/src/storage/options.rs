@@ -62,6 +62,11 @@ mod tests {
             .await
             .expect("cache_size");
         assert_eq!(cache_size, -16 * 1024, "负数表示 KB，16 MB");
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&store.pool)
+            .await
+            .expect("temp_store");
+        assert_eq!(temp_store, 2, "MEMORY == 2");
         // 内存库不支持 mmap，故不断言
     }
 }

@@ -37,7 +37,7 @@
 </script>
 
 <span
-	class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium leading-4 {tone}"
+	class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium leading-4 {tone}"
 >
 	{text}
 </span>

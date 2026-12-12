@@ -21,10 +21,63 @@ impl Drop for FlightGuard {
 }
 
 impl GatewayService {
+    /// INV-RAW-01: two independent gates, both required.
+    pub(super) async fn authorize_raw(
+        &self,
+        request: &GatewayRequest<'_>,
+        connector_name: &str,
+        preverified: Option<VerifiedCaller>,
+    ) -> Result<(), GatewayError> {
+        let raw_access = match preverified {
+            Some(caller) => caller.raw_access,
+            None => {
+                let client_id: ClientId = request
+                    .client_id
+                    .parse::<Uuid>()
+                    .map(ClientId)
+                    .map_err(|_| GatewayError::InvalidRequest("client id is malformed"))?;
+                let client = self
+                    .storage
+                    .clients()
+                    .get(&client_id)
+                    .await
+                    .map_err(|_| GatewayError::Internal)?
+                    .ok_or(GatewayError::InvalidRequest("client is unknown"))?;
+                client.raw_access
+            }
+        };
+        if !raw_access {
+            return Err(GatewayError::RawNotAllowed);
+        }
+        let raw_scope = format!("{connector_name}.raw.read");
+        if !gateway::scope_allows(request.granted_scopes, &raw_scope) {
+            return Err(GatewayError::RawNotAllowed);
+        }
+        Ok(())
+    }
+
     pub async fn fetch_asset(
         &self,
         request: GatewayRequest<'_>,
         accept: Option<&str>,
+    ) -> Result<AssetResponse, GatewayError> {
+        self.fetch_asset_inner(request, accept, None).await
+    }
+
+    pub async fn fetch_asset_verified(
+        &self,
+        request: GatewayRequest<'_>,
+        accept: Option<&str>,
+        caller: VerifiedCaller,
+    ) -> Result<AssetResponse, GatewayError> {
+        self.fetch_asset_inner(request, accept, Some(caller)).await
+    }
+
+    async fn fetch_asset_inner(
+        &self,
+        request: GatewayRequest<'_>,
+        accept: Option<&str>,
+        preverified: Option<VerifiedCaller>,
     ) -> Result<AssetResponse, GatewayError> {
         let AuthorizedFetch {
             endpoint,
@@ -34,7 +87,7 @@ impl GatewayService {
             params,
             cache_key,
             ..
-        } = self.authorize(&request).await?;
+        } = self.authorize(&request, preverified).await?;
         if spec.response != ResponseKind::Binary {
             return Err(GatewayError::UnknownResource);
         }
@@ -382,36 +435,80 @@ impl GatewayService {
 
 fn negotiate_accept(accept: Option<&str>, allowed: &[String]) -> Option<String> {
     let accept = accept?;
-    let mut best: Option<(&str, f32)> = None;
+    let mut ranges: Vec<(String, u8, f32)> = Vec::new();
     for entry in accept.split(',') {
         let mut parts = entry.split(';');
         let Some(media) = parts.next().map(|media| media.trim().to_ascii_lowercase()) else {
             continue;
         };
+        let Some((kind, subtype)) = media.split_once('/') else {
+            continue;
+        };
+        if kind.is_empty() || subtype.is_empty() || subtype.contains('/') {
+            continue;
+        }
+        let specificity = match (kind, subtype) {
+            ("*", "*") => 0,
+            (_, "*") => 1,
+            ("*", _) => continue,
+            _ => 2,
+        };
         let mut q = 1.0_f32;
+        let mut valid_q = true;
         for parameter in parts {
-            if let Some(raw) = parameter.trim().strip_prefix("q=")
-                && let Ok(parsed) = raw.parse::<f32>()
-            {
-                q = parsed.clamp(0.0, 1.0);
+            let Some((key, raw_q)) = parameter.split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("q") {
+                if let Ok(parsed) = raw_q.trim().parse::<f32>()
+                    && parsed.is_finite()
+                    && (0.0..=1.0).contains(&parsed)
+                {
+                    q = parsed;
+                } else {
+                    valid_q = false;
+                    break;
+                }
             }
         }
+        if valid_q {
+            ranges.push((media, specificity, q));
+        }
+    }
+
+    let mut best: Option<(&str, f32, u8)> = None;
+    for candidate in allowed {
+        let candidate_lower = candidate.to_ascii_lowercase();
+        let Some((candidate_kind, _)) = candidate_lower.split_once('/') else {
+            continue;
+        };
+        let mut matched: Option<(u8, f32)> = None;
+        for (media, specificity, q) in &ranges {
+            let matches = match *specificity {
+                0 => true,
+                1 => media
+                    .strip_suffix("/*")
+                    .is_some_and(|prefix| prefix == candidate_kind),
+                _ => *media == candidate_lower,
+            };
+            if matches
+                && matched
+                    .is_none_or(|(best_spec, best_q)| (*specificity, *q) > (best_spec, best_q))
+            {
+                matched = Some((*specificity, *q));
+            }
+        }
+        let Some((specificity, q)) = matched else {
+            continue;
+        };
         if q <= 0.0 {
             continue;
         }
-        for candidate in allowed {
-            let candidate_lower = candidate.to_ascii_lowercase();
-            let media_matches = media == "*/*"
-                || media == candidate_lower
-                || media
-                    .strip_suffix("/*")
-                    .is_some_and(|prefix| candidate_lower.starts_with(&format!("{prefix}/")));
-            if media_matches && best.is_none_or(|(_, best_q)| q > best_q) {
-                best = Some((candidate, q));
-            }
+        if best.is_none_or(|(_, best_q, best_spec)| (q, specificity) > (best_q, best_spec)) {
+            best = Some((candidate.as_str(), q, specificity));
         }
     }
-    best.map(|(candidate, _)| candidate.to_string())
+    best.map(|(candidate, _, _)| candidate.to_string())
 }
 
 fn content_disposition(
@@ -492,6 +589,18 @@ mod tests {
         );
         assert_eq!(negotiate_accept(Some("text/html"), &allowed), None);
         assert_eq!(negotiate_accept(Some("image/png;q=0"), &allowed), None);
+        assert_eq!(
+            negotiate_accept(Some("image/png;q=0, */*;q=0.5"), &allowed),
+            Some("image/webp".to_string())
+        );
+        assert_eq!(
+            negotiate_accept(Some("*/*, image/webp"), &allowed),
+            Some("image/webp".to_string())
+        );
+        assert_eq!(
+            negotiate_accept(Some("image/webp; Q = 0.8, image/png; q=0.2"), &allowed),
+            Some("image/webp".to_string())
+        );
     }
 
     #[test]

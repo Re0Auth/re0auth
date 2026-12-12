@@ -9,7 +9,7 @@
 		readQuery,
 		type AdminAudit
 	} from '#lib/api.ts';
-	import { formatTime } from '#lib/admin/format.ts';
+	import { formatJsonDetail, formatTime, shortId } from '#lib/admin/format.ts';
 	import CopyButton from '#lib/components/ui/CopyButton.svelte';
 	import EmptyState from '#lib/components/ui/EmptyState.svelte';
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
@@ -127,7 +127,7 @@
 	</div>
 
 	<form class="surface-card space-y-3 p-4" onsubmit={applyFilter}>
-		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+		<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_150px_auto]">
 			<div>
 				<label class="mb-1 block text-xs font-medium text-fg-2" for="audit-actor">
 					{t('admin.audit.actorFilter')}
@@ -157,7 +157,7 @@
 				</select>
 			</div>
 			<div class="flex items-end gap-2">
-				<button type="submit" class="btn-primary compact flex-1">
+				<button type="submit" class="btn-primary compact">
 					{t('common.filter')}
 				</button>
 				<button type="button" class="btn-secondary compact" onclick={resetFilter}>
@@ -202,48 +202,65 @@
 			<table class="w-full border-collapse text-left text-sm">
 				<thead class="border-b border-border bg-surface-2/50 text-xs font-medium text-fg-2">
 					<tr>
-						<th class="px-4 py-2.5">{t('admin.audit.time')}</th>
-						<th class="px-4 py-2.5">{t('admin.audit.action')}</th>
-						<th class="px-4 py-2.5">{t('admin.audit.outcome')}</th>
-						<th class="px-4 py-2.5">{t('admin.audit.severity')}</th>
-						<th class="px-4 py-2.5">{t('admin.audit.actor')}</th>
-						<th class="px-4 py-2.5">{t('admin.audit.target')}</th>
-						<th class="px-4 py-2.5 text-right">{t('admin.audit.rawDetail')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.time')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.action')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.outcome')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.severity')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.actor')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5">{t('admin.audit.target')}</th>
+						<th class="whitespace-nowrap px-4 py-2.5 text-right">{t('admin.audit.rawDetail')}</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-border/70">
 					{#each items as entry (entry.id)}
+						{@const targetValue = entry.target || entry.client_id}
 						<tr class="transition-colors hover:bg-hover/40">
 							<td class="whitespace-nowrap px-4 py-3 text-xs text-fg-2">
 								{formatTime(entry.occurred_at)}
 							</td>
-							<td class="px-4 py-3">
-								<div class="flex flex-wrap items-center gap-1.5">
+							<td class="whitespace-nowrap px-4 py-3">
+								<div class="flex items-center gap-2">
 									<code class="font-mono text-xs font-medium text-fg">
 										{entry.action}
 									</code>
 									<StatusBadge status={entry.tier} />
 								</div>
 								{#if entry.request_id}
-									<div class="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-fg-3">
-										<span>{t('admin.audit.requestId')}: {entry.request_id}</span>
-										<CopyButton value={entry.request_id} />
+									<div class="mt-1 flex items-center gap-1 font-mono text-[11px] text-fg-3">
+										<span title={entry.request_id}>
+											{t('admin.audit.requestId')}: {shortId(entry.request_id, 8, 4)}
+										</span>
+										<CopyButton value={entry.request_id} iconOnly />
 									</div>
 								{/if}
 							</td>
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={entry.outcome} />
 							</td>
-							<td class="px-4 py-3">
+							<td class="whitespace-nowrap px-4 py-3">
 								<StatusBadge status={entry.severity} />
 							</td>
-							<td class="px-4 py-3 font-mono text-xs text-fg-2">
-								{entry.actor_user_id ?? t('common.none')}
+							<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-2">
+								{#if entry.actor_user_id}
+									<div class="flex items-center gap-1">
+										<span title={entry.actor_user_id}>{shortId(entry.actor_user_id)}</span>
+										<CopyButton value={entry.actor_user_id} iconOnly />
+									</div>
+								{:else}
+									<span>{t('common.none')}</span>
+								{/if}
 							</td>
-							<td class="px-4 py-3 font-mono text-xs text-fg-2">
-								{entry.target ?? entry.client_id ?? t('common.none')}
+							<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-2">
+								{#if targetValue}
+									<div class="flex items-center gap-1">
+										<span class="max-w-52 truncate" title={targetValue}>{targetValue}</span>
+										<CopyButton value={targetValue} iconOnly />
+									</div>
+								{:else}
+									<span>{t('common.none')}</span>
+								{/if}
 							</td>
-							<td class="px-4 py-3 text-right">
+							<td class="whitespace-nowrap px-4 py-3 text-right">
 								<button
 									type="button"
 									class="btn-secondary compact"
@@ -261,10 +278,16 @@
 						</tr>
 						{#if expanded[entry.id]}
 							<tr class="bg-surface-2/40">
-								<td colspan="7" class="px-4 py-3">
+								<td colspan="7" class="space-y-2 px-4 py-3">
+									{#if entry.request_id}
+										<div class="flex items-center gap-2 font-mono text-xs text-fg-2">
+											<span>{t('admin.audit.requestId')}: {entry.request_id}</span>
+											<CopyButton value={entry.request_id} iconOnly />
+										</div>
+									{/if}
 									<pre
 										class="overflow-x-auto rounded-lg border border-border bg-bg p-3 font-mono text-xs text-fg-2"
-									>{JSON.stringify(entry.detail, null, 2)}</pre>
+									>{formatJsonDetail(entry.detail)}</pre>
 								</td>
 							</tr>
 						{/if}

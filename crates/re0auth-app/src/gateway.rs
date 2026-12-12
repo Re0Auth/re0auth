@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
-use serde_json::Value;
 
 use re0auth_api::cache::{Cache, FailureCache};
 use re0auth_api::connector::{
@@ -37,7 +36,8 @@ pub use error::GatewayError;
 pub use retry::RequestLimits;
 use retry::{InflightObserver, MAX_ATTEMPTS, fault_label, retry_delay, retry_reason, retryable};
 use view::{
-    CachedView, decode_cursor, effective_pagination, envelope_raw, page_body, pagination_spec,
+    CachedView, decode_cursor, effective_pagination, envelope_raw, normalized_list_body,
+    pagination_spec,
 };
 pub use view::{Envelope, PageBody};
 
@@ -62,6 +62,13 @@ pub struct GatewayRequest<'a> {
     /// Complete raw query map, including `limit`/`cursor`; validated below.
     /// Values are lists so a declared array can be supplied by repeating keys.
     pub params: &'a BTreeMap<String, Vec<String>>,
+}
+
+/// Caller flags already verified by bearer-token authentication, avoiding
+/// redundant storage lookups on the gateway hot path.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedCaller {
+    pub raw_access: bool,
 }
 
 /// Query-string pagination, before it is checked against the resource's view.
@@ -439,15 +446,18 @@ impl GatewayService {
     async fn authorize(
         &self,
         request: &GatewayRequest<'_>,
+        preverified: Option<VerifiedCaller>,
     ) -> Result<AuthorizedFetch, GatewayError> {
         gateway::validate_resource_name(request.resource)
             .map_err(|error| GatewayError::InvalidResource(error.field(ResourceField::Name)))?;
-        match self.storage.users().get(&request.user_id).await {
-            Ok(Some(user)) if user.status == UserStatus::Banned => {
-                return Err(GatewayError::AccountBanned);
+        if preverified.is_none() {
+            match self.storage.users().get(&request.user_id).await {
+                Ok(Some(user)) if user.status == UserStatus::Banned => {
+                    return Err(GatewayError::AccountBanned);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return Err(GatewayError::Internal),
             }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => return Err(GatewayError::Internal),
         }
         let endpoint = match self.registry.resolve(&request.connector_id).await {
             Ok(endpoint) => endpoint,
@@ -462,7 +472,8 @@ impl GatewayService {
             return Err(GatewayError::InsufficientScope);
         }
         if request.raw {
-            self.authorize_raw(request, &endpoint.name).await?;
+            self.authorize_raw(request, &endpoint.name, preverified)
+                .await?;
         }
         let list_view = spec
             .view
@@ -515,14 +526,9 @@ impl GatewayService {
                 list_view,
             });
         }
-        let default_binding = self
-            .storage
-            .bindings()
-            .find(&request.user_id, &endpoint.name)
-            .await
-            .map_err(|_| GatewayError::Internal)?;
-        let binding = if let Some(binding_id) = request.binding_id {
-            self.storage
+        if let Some(binding_id) = request.binding_id {
+            let binding = self
+                .storage
                 .bindings()
                 .get(&binding_id)
                 .await
@@ -530,10 +536,27 @@ impl GatewayService {
                 .filter(|candidate| {
                     candidate.user_id == request.user_id && candidate.upstream_id == endpoint.name
                 })
-                .ok_or(GatewayError::BindingRequired)?
-        } else {
-            default_binding.ok_or(GatewayError::BindingRequired)?
-        };
+                .ok_or(GatewayError::BindingRequired)?;
+            return Self::finish_authorize(request, endpoint, spec, binding, params, list_view);
+        }
+        let binding = self
+            .storage
+            .bindings()
+            .find(&request.user_id, &endpoint.name)
+            .await
+            .map_err(|_| GatewayError::Internal)?
+            .ok_or(GatewayError::BindingRequired)?;
+        Self::finish_authorize(request, endpoint, spec, binding, params, list_view)
+    }
+
+    fn finish_authorize(
+        request: &GatewayRequest<'_>,
+        endpoint: ConnectorEndpoint,
+        spec: ResourceSpec,
+        binding: Binding,
+        params: BTreeMap<String, ValidatedParamValue>,
+        list_view: bool,
+    ) -> Result<AuthorizedFetch, GatewayError> {
         match binding.status {
             BindingStatus::Active => {}
             BindingStatus::NeedsReauth => return Err(GatewayError::BindingNeedsReauth),
@@ -572,7 +595,23 @@ impl GatewayService {
         &self,
         request: GatewayRequest<'_>,
     ) -> Result<UpstreamPayload, GatewayError> {
-        let result = self.fetch_inner(request).await;
+        self.fetch_inner_wrapped(request, None).await
+    }
+
+    pub async fn fetch_verified(
+        &self,
+        request: GatewayRequest<'_>,
+        caller: VerifiedCaller,
+    ) -> Result<UpstreamPayload, GatewayError> {
+        self.fetch_inner_wrapped(request, Some(caller)).await
+    }
+
+    async fn fetch_inner_wrapped(
+        &self,
+        request: GatewayRequest<'_>,
+        preverified: Option<VerifiedCaller>,
+    ) -> Result<UpstreamPayload, GatewayError> {
+        let result = self.fetch_inner(request, preverified).await;
         if self.expose_upstream_detail {
             return result;
         }
@@ -587,6 +626,7 @@ impl GatewayService {
     async fn fetch_inner(
         &self,
         request: GatewayRequest<'_>,
+        preverified: Option<VerifiedCaller>,
     ) -> Result<UpstreamPayload, GatewayError> {
         let AuthorizedFetch {
             endpoint,
@@ -596,7 +636,7 @@ impl GatewayService {
             params,
             cache_key,
             list_view,
-        } = self.authorize(&request).await?;
+        } = self.authorize(&request, preverified).await?;
         if spec.response == re0auth_api::connector::ResponseKind::Binary {
             return Err(GatewayError::InvalidRequest(
                 "binary resource requires /api/v1/assets",
@@ -1060,25 +1100,7 @@ impl GatewayService {
         snapshot: CachedView,
     ) -> Result<UpstreamPayload, GatewayError> {
         let body = if list_view {
-            let value: Value =
-                serde_json::from_slice(&snapshot.data).map_err(|_| GatewayError::Internal)?;
-            let items = value.as_array().ok_or(GatewayError::Internal)?;
-            let page = page_body(
-                &effective_pagination(spec, request),
-                &pagination_spec(spec),
-                items,
-                snapshot.next_cursor.clone(),
-            )?;
-            let data = serde_json::to_value(page).map_err(|_| GatewayError::Internal)?;
-            let envelope = Envelope {
-                upstream: &endpoint.name,
-                endpoint: request.resource,
-                fetched_at: snapshot.fetched_at,
-                request_id: request.correlation_id,
-                stability: "declared",
-                data,
-            };
-            serde_json::to_vec(&envelope).map_err(|_| GatewayError::Internal)?
+            normalized_list_body(&endpoint.name, request.resource, request, spec, &snapshot)?
         } else {
             envelope_raw(
                 &endpoint.name,
@@ -1092,40 +1114,6 @@ impl GatewayService {
             content_type: "application/json".to_string(),
             body,
         })
-    }
-
-    /// INV-RAW-01: two independent gates, both required.
-    ///
-    /// `raw_access` is an operator decision recorded on the client; the raw scope
-    /// is a per-token grant the user consented to. Requiring both means a leaked
-    /// token from an ordinary client cannot reach the raw view, and flipping
-    /// `raw_access` on does not retroactively widen tokens already issued.
-    async fn authorize_raw(
-        &self,
-        request: &GatewayRequest<'_>,
-        connector_name: &str,
-    ) -> Result<(), GatewayError> {
-        let client_id: ClientId = request
-            .client_id
-            .parse::<Uuid>()
-            .map(ClientId)
-            .map_err(|_| GatewayError::InvalidRequest("client id is malformed"))?;
-        let client = self
-            .storage
-            .clients()
-            .get(&client_id)
-            .await
-            .map_err(|_| GatewayError::Internal)?
-            .ok_or(GatewayError::InvalidRequest("client is unknown"))?;
-        if !client.raw_access {
-            return Err(GatewayError::RawNotAllowed);
-        }
-
-        let raw_scope = format!("{connector_name}.raw.read");
-        if !gateway::scope_allows(request.granted_scopes, &raw_scope) {
-            return Err(GatewayError::RawNotAllowed);
-        }
-        Ok(())
     }
 
     async fn apply_failure(
@@ -1409,7 +1397,7 @@ mod p01_tests {
             &decoded.data,
         )
         .expect("envelope");
-        let value: Value = serde_json::from_slice(&body).expect("valid JSON");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
         assert_eq!(value["upstream"], "phigros");
         assert_eq!(value["request_id"], "req-1");
         assert_eq!(value["data"]["score"], 42);
@@ -1461,7 +1449,7 @@ mod p01_tests {
                 &data,
             )
             .expect("envelope");
-            let parsed: Value = serde_json::from_slice(&body).expect("valid JSON");
+            let parsed: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
             prop_assert_eq!(parsed["upstream"].as_str(), Some(upstream.as_str()));
             prop_assert_eq!(parsed["endpoint"].as_str(), Some(endpoint.as_str()));
             prop_assert_eq!(parsed["request_id"].as_str(), request_id.as_deref());

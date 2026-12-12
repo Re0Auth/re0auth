@@ -15,7 +15,7 @@ use re0auth_api::oauth::{
 use re0auth_api::ports::{
     AuthCode, BindingHints, Client, ClientStatus, Consent, ConsumeAuthCode, DeviceCode,
     DeviceCodeState, DevicePoll, NoBindingHints, PendingAuthorization, RefreshToken, RepoError,
-    RotateOutcome, RotateRefreshToken, Storage, UserStatus,
+    RotateOutcome, RotateRefreshToken, Storage, User, UserStatus,
 };
 use re0auth_api::secret::ClientSecretHasher;
 use re0auth_api::{
@@ -1055,7 +1055,7 @@ impl OAuthService {
     pub async fn verify_gateway_token(
         &self,
         access_token: &str,
-    ) -> Result<(UserId, String, String), OAuthError> {
+    ) -> Result<VerifiedGatewayToken, OAuthError> {
         let claims = self
             .signer
             .verify_access(access_token)
@@ -1063,28 +1063,16 @@ impl OAuthService {
         if claims.token_use != ACCESS_TOKEN_USE {
             return Err(OAuthError::InvalidToken);
         }
-        self.reject_if_revoked(&claims).await?;
-        let user_id = Uuid::parse_str(&claims.sub)
-            .map(UserId)
-            .map_err(|_| OAuthError::InvalidToken)?;
-        let user = self
-            .storage
-            .users()
-            .get(&user_id)
-            .await
-            .map_err(map_repo)?
-            .ok_or(OAuthError::InvalidToken)?;
-        if user.status == UserStatus::Banned {
-            return Err(OAuthError::AccountBanned);
-        }
-        let client_id = Uuid::parse_str(&claims.client_id)
-            .map(ClientId)
-            .map_err(|_| OAuthError::InvalidToken)?;
-        self.require_approved_client(client_id).await?;
         let scopes = scope::parse_scope(&claims.scope);
-        self.require_token_consent(user_id, client_id, &scopes, claims.consent_version)
+        let (user, client) = self
+            .verify_bearer_state(&claims, &scopes, OAuthError::AccountBanned)
             .await?;
-        Ok((user_id, claims.scope, claims.client_id))
+        Ok(VerifiedGatewayToken {
+            user_id: user.id,
+            granted_scopes: claims.scope,
+            client_id: claims.client_id,
+            raw_access: client.raw_access,
+        })
     }
 
     pub async fn userinfo(&self, access_token: &str) -> Result<UserInfo, OAuthError> {
@@ -1100,27 +1088,9 @@ impl OAuthService {
         {
             return Err(OAuthError::InvalidToken);
         }
-        self.reject_if_revoked(&claims).await?;
-        let user_id = Uuid::parse_str(&claims.sub)
-            .map(UserId)
-            .map_err(|_| OAuthError::InvalidToken)?;
-        let user = self
-            .storage
-            .users()
-            .get(&user_id)
-            .await
-            .map_err(map_repo)?
-            .ok_or(OAuthError::InvalidToken)?;
-        if user.status == UserStatus::Banned {
-            return Err(OAuthError::InvalidToken);
-        }
-        let client_id = Uuid::parse_str(&claims.client_id)
-            .map(ClientId)
-            .map_err(|_| OAuthError::InvalidToken)?;
-        // A suspended client loses its tokens immediately, not at their TTL.
-        self.require_approved_client(client_id).await?;
         let scopes = scope::parse_scope(&claims.scope);
-        self.require_token_consent(user_id, client_id, &scopes, claims.consent_version)
+        let (user, _) = self
+            .verify_bearer_state(&claims, &scopes, OAuthError::InvalidToken)
             .await?;
         // OIDC Core §5.4: `name` belongs to the `profile` scope; an `openid`
         // only grant must not disclose it.
@@ -1258,20 +1228,6 @@ impl OAuthService {
     /// `authenticate_client` covers issuance; a token that already exists
     /// bypasses it, so the bearer boundary re-checks the live status instead of
     /// trusting the JWT until it expires.
-    async fn require_approved_client(&self, client_id: ClientId) -> Result<(), OAuthError> {
-        let client = self
-            .storage
-            .clients()
-            .get(&client_id)
-            .await
-            .map_err(map_repo)?
-            .ok_or(OAuthError::InvalidToken)?;
-        if client.status != ClientStatus::Approved {
-            return Err(OAuthError::InvalidToken);
-        }
-        Ok(())
-    }
-
     /// Consent check for token issuance (code exchange, refresh, device flow).
     ///
     /// A missing or revoked consent is `invalid_grant`: the grant itself is no

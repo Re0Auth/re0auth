@@ -15,11 +15,14 @@
 //! overwritten or swept. The stale deadline is enforced on read, which is where
 //! it matters.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use moka::future::Cache as Moka;
+use moka::notification::RemovalCause;
 use moka::sync::Cache as SyncMoka;
 use re0auth_api::cache::{Cache, CachedResponse, FailureCache};
 use re0auth_api::connector::UpstreamError;
@@ -36,11 +39,44 @@ struct Entry {
     response: CachedResponse,
     fresh_until: i64,
     stale_until: i64,
+    generation: u64,
+}
+
+type BindingIndex = Arc<Mutex<HashMap<BindingId, HashMap<String, u64>>>>;
+
+fn binding_id_from_key(key: &str) -> Option<BindingId> {
+    let rest = key.strip_prefix("binding:")?;
+    let (raw_id, _) = rest.split_once(':')?;
+    uuid::Uuid::parse_str(raw_id).ok().map(BindingId)
+}
+
+fn binding_id_from_exact_prefix(prefix: &str) -> Option<BindingId> {
+    let raw_id = prefix.strip_prefix("binding:")?.strip_suffix(':')?;
+    uuid::Uuid::parse_str(raw_id).ok().map(BindingId)
+}
+
+fn remove_indexed_key(index: &BindingIndex, binding: BindingId, key: &str, expected_gen: u64) {
+    let mut guard = index
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let remove_binding = if let Some(keys) = guard.get_mut(&binding) {
+        if keys.get(key).copied() == Some(expected_gen) {
+            keys.remove(key);
+        }
+        keys.is_empty()
+    } else {
+        false
+    };
+    if remove_binding {
+        guard.remove(&binding);
+    }
 }
 
 /// `moka`-backed cache with the port's expiry semantics.
 pub struct MokaCache {
     entries: Moka<String, Entry>,
+    by_binding: BindingIndex,
+    next_gen: AtomicU64,
     clock: Arc<dyn Clock>,
 }
 
@@ -54,6 +90,8 @@ impl MokaCache {
     /// separate instances so their budgets cannot evict one another.
     #[must_use]
     pub fn new(max_weight: u64, clock: Arc<dyn Clock>) -> Self {
+        let by_binding: BindingIndex = Arc::new(Mutex::new(HashMap::new()));
+        let index_on_evict = Arc::clone(&by_binding);
         let entries = Moka::builder()
             .max_capacity(max_weight)
             // Weight by body size so one 4 MiB response cannot silently occupy
@@ -63,8 +101,20 @@ impl MokaCache {
                 let key_len = u32::try_from(key.len()).unwrap_or(u32::MAX);
                 body.saturating_add(key_len).saturating_add(1)
             })
+            .eviction_listener(move |key: Arc<String>, entry: Entry, cause| {
+                if cause != RemovalCause::Replaced
+                    && let Some(binding_id) = binding_id_from_key(&key)
+                {
+                    remove_indexed_key(&index_on_evict, binding_id, &key, entry.generation);
+                }
+            })
             .build();
-        Self { entries, clock }
+        Self {
+            entries,
+            by_binding,
+            next_gen: AtomicU64::new(1),
+            clock,
+        }
     }
 
     /// Builds the positive binary-asset cache with its independent byte budget.
@@ -166,6 +216,17 @@ impl Cache for MokaCache {
     async fn put(&self, key: &str, value: &CachedResponse, fresh_for: Duration) {
         let now = self.clock.now();
         let fresh_until = Self::fresh_until(now, fresh_for);
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        if let Some(binding_id) = binding_id_from_key(key) {
+            let mut guard = self
+                .by_binding
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .entry(binding_id)
+                .or_default()
+                .insert(key.to_string(), generation);
+        }
         self.entries
             .insert(
                 key.to_string(),
@@ -173,48 +234,107 @@ impl Cache for MokaCache {
                     response: value.as_fresh(),
                     fresh_until,
                     stale_until: Self::stale_until(fresh_until),
+                    generation,
                 },
             )
             .await;
     }
 
     async fn invalidate(&self, prefix: &str) -> usize {
-        // Collect first, then remove: `moka`'s iterator holds a lock while it
-        // scans, and awaiting inside that scan would stall every other reader.
-        let doomed: Vec<String> = self
+        if let Some(binding_id) = binding_id_from_exact_prefix(prefix) {
+            let doomed: Vec<(String, u64)> = {
+                let guard = self
+                    .by_binding
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .get(&binding_id)
+                    .map(|keys| keys.iter().map(|(k, g)| (k.clone(), *g)).collect())
+                    .unwrap_or_default()
+            };
+            let mut removed = 0;
+            for (key, generation) in doomed {
+                if self.entries.remove(&key).await.is_some() {
+                    removed += 1;
+                }
+                remove_indexed_key(&self.by_binding, binding_id, &key, generation);
+            }
+            return removed;
+        }
+
+        if let Some(binding_id) = binding_id_from_key(prefix) {
+            let doomed: Vec<(String, u64)> = {
+                let guard = self
+                    .by_binding
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .get(&binding_id)
+                    .map(|keys| {
+                        keys.iter()
+                            .filter(|(k, _)| k.starts_with(prefix))
+                            .map(|(k, g)| (k.clone(), *g))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut removed = 0;
+            for (key, generation) in doomed {
+                if self.entries.remove(&key).await.is_some() {
+                    removed += 1;
+                }
+                remove_indexed_key(&self.by_binding, binding_id, &key, generation);
+            }
+            return removed;
+        }
+
+        // Fallback for non-binding prefixes (e.g. `"shared:"` or `""`):
+        // collect first so we do not await inside moka's segment scan lock.
+        let doomed: Vec<(String, u64)> = self
             .entries
             .iter()
             .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, _)| key.as_ref().clone())
+            .map(|(key, entry)| (key.as_ref().clone(), entry.generation))
             .collect();
-        for key in &doomed {
-            self.entries.invalidate(key).await;
+        let mut removed = 0;
+        for (key, generation) in doomed {
+            if self.entries.remove(&key).await.is_some() {
+                removed += 1;
+            }
+            if let Some(binding_id) = binding_id_from_key(&key) {
+                remove_indexed_key(&self.by_binding, binding_id, &key, generation);
+            }
         }
-        doomed.len()
+        removed
     }
 
     async fn invalidate_bindings(&self, bindings: &[BindingId]) -> usize {
-        let Some(first) = bindings.first() else {
+        if bindings.is_empty() {
             return 0;
-        };
-        let prefix_len = re0auth_api::cache::binding_prefix(first).len();
-        let prefixes: std::collections::HashSet<String> = bindings
-            .iter()
-            .map(re0auth_api::cache::binding_prefix)
-            .collect();
-        let doomed: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|(key, _)| {
-                key.get(..prefix_len)
-                    .is_some_and(|prefix| prefixes.contains(prefix))
-            })
-            .map(|(key, _)| key.as_ref().clone())
-            .collect();
-        for key in &doomed {
-            self.entries.invalidate(key).await;
         }
-        doomed.len()
+        let doomed: Vec<(BindingId, String, u64)> = {
+            let guard = self
+                .by_binding
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            bindings
+                .iter()
+                .flat_map(|&binding_id| {
+                    guard.get(&binding_id).into_iter().flat_map(move |keys| {
+                        keys.iter()
+                            .map(move |(key, generation)| (binding_id, key.clone(), *generation))
+                    })
+                })
+                .collect()
+        };
+        let mut removed = 0;
+        for (binding_id, key, generation) in doomed {
+            if self.entries.remove(&key).await.is_some() {
+                removed += 1;
+            }
+            remove_indexed_key(&self.by_binding, binding_id, &key, generation);
+        }
+        removed
     }
 }
 
@@ -365,5 +485,35 @@ mod tests {
         assert_eq!(removed, 2);
         let survivor_key = re0auth_api::cache::key(&survivor, "phigros", "scores");
         assert!(cache.get(&survivor_key).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn binding_index_cleans_up_on_invalidate_and_reinsert() {
+        let (_clock, cache) = setup();
+        let binding = re0auth_api::BindingId::new();
+        let key = re0auth_api::cache::key(&binding, "phigros", "scores");
+        let value = CachedResponse::new("application/json", b"x".to_vec());
+
+        cache.put(&key, &value, Duration::from_secs(60)).await;
+        assert_eq!(cache.invalidate_bindings(&[binding]).await, 1);
+        assert!(
+            cache
+                .by_binding
+                .lock()
+                .expect("index")
+                .get(&binding)
+                .is_none(),
+            "empty binding bucket must be pruned"
+        );
+
+        cache.put(&key, &value, Duration::from_secs(60)).await;
+        assert!(cache.get(&key).await.is_some());
+        assert_eq!(
+            cache
+                .invalidate(&re0auth_api::cache::binding_prefix(&binding))
+                .await,
+            1
+        );
+        assert!(cache.by_binding.lock().expect("index").is_empty());
     }
 }
