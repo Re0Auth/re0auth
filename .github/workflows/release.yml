@@ -371,6 +371,11 @@ jobs:
           else
             # The tag was created (or verified) above, so the release can only
             # attach to this commit.
+            case "$VERSION" in
+              *-*) release_flags="--prerelease" ;;
+              *) release_flags="" ;;
+            esac
+            # shellcheck disable=SC2086
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "$VERSION" --notes-file release-notes.md
+              --title "$VERSION" --notes-file release-notes.md $release_flags
           fi

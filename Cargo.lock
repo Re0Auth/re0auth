@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-adapters"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-app"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-archtest"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "re0auth-api",
  "re0auth-app",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-connectors"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-contract"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-domain"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "base64 0.23.1",
  "proptest",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-http"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "accept-language",
  "axum",
@@ -2903,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-idp"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-runtime"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-server"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2982,7 +2982,7 @@ dependencies = [
 
 [[package]]
 name = "re0auth-upstream-kit"
-version = "0.3.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "async-trait",
  "axum",
