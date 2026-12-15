@@ -10,6 +10,7 @@
 		type Provider
 	} from '#lib/api.ts';
 	import AuthLayout from '#lib/components/layouts/AuthLayout.svelte';
+	import ProviderIcon, { formatProviderName } from '#lib/components/ui/ProviderIcon.svelte';
 	import { t } from '#lib/i18n.ts';
 
 	let providers = $state<Provider[]>([]);
@@ -53,7 +54,10 @@
 	{/if}
 
 	{#if loading}
-		<div class="py-6 text-center text-sm text-fg-2">{t('common.loading')}</div>
+		<div class="grid gap-2.5" aria-busy="true">
+			<div class="h-11 animate-pulse rounded-lg border border-border bg-surface-2/60"></div>
+			<div class="h-11 animate-pulse rounded-lg border border-border bg-surface-2/40"></div>
+		</div>
 	{:else if loadError}
 		<div class="banner-error" role="alert">
 			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
@@ -66,13 +70,21 @@
 	{:else}
 		<div class="grid gap-2.5">
 			{#each providers as provider (provider.name)}
+				{@const label = formatProviderName(provider.name, provider.display_name)}
 				<button
 					type="button"
-					class="btn-secondary w-full justify-between px-4"
+					class="btn-secondary group min-h-11 w-full justify-between px-4"
 					onclick={() => startLogin(returnTo, provider.name)}
 				>
-					<span>{t('login.continueWith', { provider: provider.display_name })}</span>
-					<ArrowRight size={15} class="text-fg-3" aria-hidden="true" />
+					<span class="flex items-center gap-3">
+						<ProviderIcon provider={provider.name} size={18} />
+						<span>{t('login.continueWith', { provider: label })}</span>
+					</span>
+					<ArrowRight
+						size={15}
+						class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg"
+						aria-hidden="true"
+					/>
 				</button>
 			{/each}
 		</div>

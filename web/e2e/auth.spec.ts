@@ -399,7 +399,7 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 	await page.goto('/account');
 	await expect(page.getByText('E2E Client')).toBeVisible();
 	await page.getByRole('button', { name: '撤销授权' }).first().click();
-	await page.locator('dialog').getByRole('button', { name: '撤销授权' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: '撤销授权' }).click();
 	await expect(page.getByText('暂无已授权应用')).toBeVisible();
 
 	await page.getByRole('tab', { name: /登录与设备/ }).click();
@@ -464,7 +464,7 @@ test('account connects an upstream, sets account label, and revokes all bindings
 	await expect(page.getByText('正常').first()).toBeVisible();
 
 	await page.getByRole('button', { name: '全部解绑' }).first().click();
-	await page.locator('dialog').getByRole('button', { name: '全部解绑' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: '全部解绑' }).click();
 	await expect(page.getByText('upstream-player-42')).toHaveCount(0);
 	await context.close();
 });
@@ -491,7 +491,7 @@ test('account attaches a second login method and keeps the last one', async ({ b
 	await expect(detachButtons.first()).toBeEnabled();
 
 	await detachButtons.first().click();
-	await page.locator('dialog').getByRole('button', { name: '移除' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: '移除' }).click();
 	await expect(detachButtons).toHaveCount(1);
 	await expect(detachButtons.first()).toBeDisabled();
 

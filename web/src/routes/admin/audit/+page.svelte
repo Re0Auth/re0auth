@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { slide } from 'svelte/transition';
 	import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-svelte';
 	import {
 		ApiError,
@@ -278,16 +279,18 @@
 						</tr>
 						{#if expanded[entry.id]}
 							<tr class="bg-surface-2/40">
-								<td colspan="7" class="space-y-2 px-4 py-3">
-									{#if entry.request_id}
-										<div class="flex items-center gap-2 font-mono text-xs text-fg-2">
-											<span>{t('admin.audit.requestId')}: {entry.request_id}</span>
-											<CopyButton value={entry.request_id} iconOnly />
-										</div>
-									{/if}
-									<pre
-										class="overflow-x-auto rounded-lg border border-border bg-bg p-3 font-mono text-xs text-fg-2"
-									>{formatJsonDetail(entry.detail)}</pre>
+								<td colspan="7" class="p-0">
+									<div transition:slide={{ duration: 170 }} class="space-y-2 px-4 py-3">
+										{#if entry.request_id}
+											<div class="flex items-center gap-2 font-mono text-xs text-fg-2">
+												<span>{t('admin.audit.requestId')}: {entry.request_id}</span>
+												<CopyButton value={entry.request_id} iconOnly />
+											</div>
+										{/if}
+										<pre
+											class="overflow-x-auto rounded-lg border border-border bg-bg p-3 font-mono text-xs text-fg-2"
+										>{formatJsonDetail(entry.detail)}</pre>
+									</div>
 								</td>
 							</tr>
 						{/if}

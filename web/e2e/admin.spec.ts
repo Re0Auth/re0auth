@@ -134,9 +134,9 @@ test('the console creates a client with metadata & scopes, shows secret once, an
 
 	// The secret is minted once; the dialog is the only place it appears.
 	await expect(page.getByRole('heading', { name: '请立即保存客户端密钥' })).toBeVisible();
-	const secret = await page.locator('dialog code').innerText();
+	const secret = await page.getByRole('dialog').locator('code').innerText();
 	expect(secret.length).toBeGreaterThan(20);
-	await page.locator('dialog').getByRole('button', { name: '关闭' }).last().click();
+	await page.getByRole('dialog').getByRole('button', { name: '关闭' }).last().click();
 	await expect(page.getByText('控制台客户端')).toBeVisible();
 	await expect(page.getByText('管理台测试应用')).toBeVisible();
 

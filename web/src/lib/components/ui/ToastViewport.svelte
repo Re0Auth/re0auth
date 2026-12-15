@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { flip } from 'svelte/animate';
+	import { cubicOut } from 'svelte/easing';
+	import { fade, fly } from 'svelte/transition';
 	import { AlertCircle, CheckCircle2, Info, X } from 'lucide-svelte';
 	import { dismissToast, getToasts } from '#lib/toast.svelte.ts';
 
@@ -12,7 +15,10 @@
 	>
 		{#each items as item (item.id)}
 			<div
-				class="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-border bg-surface p-3.5 text-sm shadow-lg"
+				animate:flip={{ duration: 200 }}
+				in:fly={{ x: 24, duration: 200, easing: cubicOut }}
+				out:fade={{ duration: 140 }}
+				class="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-border bg-surface p-3.5 text-sm shadow-lg"
 			>
 				{#if item.kind === 'success'}
 					<CheckCircle2 size={17} class="mt-0.5 shrink-0 text-success" aria-hidden="true" />
@@ -24,7 +30,7 @@
 				<p class="min-w-0 flex-1 leading-snug text-fg">{item.message}</p>
 				<button
 					type="button"
-					class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg"
+					class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-hover hover:text-fg"
 					aria-label="Dismiss"
 					onclick={() => dismissToast(item.id)}
 				>

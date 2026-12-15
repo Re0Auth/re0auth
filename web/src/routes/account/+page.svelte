@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import { fly, slide } from 'svelte/transition';
+	import { Tabs } from 'bits-ui';
 	import {
 		Activity,
 		AlertCircle,
@@ -8,13 +11,11 @@
 		KeyRound,
 		Link,
 		LogOut,
-		Settings,
-		ShieldCheck
+		Settings
 	} from 'lucide-svelte';
 	import {
 		ApiError,
 		apiGet,
-		apiPostNoContent,
 		authorizationsSchema,
 		bindableUpstreamsSchema,
 		bindingsSchema,
@@ -42,8 +43,8 @@
 	import BindingsTab from '#lib/components/account/BindingsTab.svelte';
 	import SecurityTab from '#lib/components/account/SecurityTab.svelte';
 	import SettingsTab from '#lib/components/account/SettingsTab.svelte';
-	import SiteLayout from '#lib/components/layouts/SiteLayout.svelte';
 	import { t } from '#lib/i18n.ts';
+	import { setSession, signOutSession } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 
 	type TabKey = 'authorizations' | 'bindings' | 'security' | 'activity' | 'settings';
@@ -89,6 +90,7 @@
 				getMeCatalog().catch(() => ({ connectors: [] }))
 			]);
 			me = meRes;
+			setSession(meRes);
 			authorizations = authRes;
 			bindings = bindRes;
 			upstreams = upstreamRes.upstreams;
@@ -136,6 +138,7 @@
 	});
 
 	function selectTab(next: TabKey): void {
+		if (activeTab === next) return;
 		activeTab = next;
 		const url = new URL(window.location.href);
 		url.searchParams.set('tab', next);
@@ -144,8 +147,7 @@
 
 	async function signOut(): Promise<void> {
 		try {
-			await apiPostNoContent('/api/logout');
-			window.location.assign('/login?signed_out=1');
+			await signOutSession();
 		} catch (err) {
 			toast.error(errorMessage(err));
 		}
@@ -156,157 +158,135 @@
 	<title>{t('account.title')} — {t('site.brand')}</title>
 </svelte:head>
 
-<SiteLayout>
-	{#if loading}
-		<div class="py-12 text-center text-sm text-fg-2">{t('common.loading')}</div>
-	{:else if loadError || !me}
-		<div class="banner-error" role="alert">
-			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-			<span>{loadError}</span>
+{#if loading}
+	<div class="space-y-6" aria-busy="true">
+		<div class="flex items-center justify-between">
+			<div class="space-y-2">
+				<div class="h-7 w-40 animate-pulse rounded-lg bg-surface-2"></div>
+				<div class="h-4 w-64 animate-pulse rounded-lg bg-surface-2/60"></div>
+			</div>
+			<div class="h-8 w-24 animate-pulse rounded-lg bg-surface-2/60"></div>
 		</div>
-	{:else}
-		<div class="space-y-6">
-			<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-				<div>
-					<div class="flex flex-wrap items-center gap-2.5">
-						<h1 class="text-2xl font-semibold tracking-tight text-fg">
-							{me.user.display_name}
-						</h1>
-						{#if me.user.role === 'admin'}
-							<a
-								href="/admin"
-								class="inline-flex items-center gap-1 rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-link hover:opacity-85"
-							>
-								<ShieldCheck size={12} aria-hidden="true" />
-								<span>{t('site.nav.admin')}</span>
-							</a>
-						{/if}
-					</div>
-					<p class="mt-1 text-sm text-fg-2">{t('account.subtitle')}</p>
-				</div>
-
-				<button type="button" class="btn-secondary compact self-start sm:self-auto" onclick={signOut}>
-					<LogOut size={14} aria-hidden="true" />
-					<span>{t('site.nav.signOut')}</span>
-				</button>
+		<div class="h-10 w-full animate-pulse rounded-lg border-b border-border bg-surface-2/40"></div>
+		<div class="surface-card h-44 animate-pulse bg-surface-2/30"></div>
+	</div>
+{:else if loadError || !me}
+	<div class="banner-error" role="alert">
+		<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+		<span>{loadError}</span>
+	</div>
+{:else}
+	<div class="space-y-6">
+		<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+			<div>
+				<h1 class="text-2xl font-semibold tracking-tight text-fg">
+					{me.user.display_name}
+				</h1>
+				<p class="mt-1 text-sm text-fg-2">{t('account.subtitle')}</p>
 			</div>
 
-			{#if flashBanner}
-				<div
-					class={flashBanner.kind === 'error' ? 'banner-error' : 'banner-success'}
-					role={flashBanner.kind === 'error' ? 'alert' : 'status'}
-				>
-					{#if flashBanner.kind === 'error'}
-						<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-					{:else}
-						<CheckCircle2 size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-					{/if}
-					<span class="flex-1">{flashBanner.text}</span>
-					<button
-						type="button"
-						class="text-xs underline opacity-80 hover:opacity-100"
-						onclick={() => (flashBanner = null)}
-					>
-						{t('common.close')}
-					</button>
-				</div>
-			{/if}
+			<button type="button" class="btn-secondary compact self-start sm:self-auto" onclick={signOut}>
+				<LogOut size={14} aria-hidden="true" />
+				<span>{t('site.nav.signOut')}</span>
+			</button>
+		</div>
 
+		{#if flashBanner}
 			<div
-				class="flex gap-1 overflow-x-auto border-b border-border"
-				role="tablist"
-				aria-label={t('account.title')}
+				class={flashBanner.kind === 'error' ? 'banner-error' : 'banner-success'}
+				role={flashBanner.kind === 'error' ? 'alert' : 'status'}
+				transition:slide={{ duration: 160 }}
 			>
+				{#if flashBanner.kind === 'error'}
+					<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+				{:else}
+					<CheckCircle2 size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
+				{/if}
+				<span class="flex-1">{flashBanner.text}</span>
 				<button
 					type="button"
-					role="tab"
-					aria-selected={activeTab === 'authorizations'}
-					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
-					'authorizations'
-						? 'border-fg text-fg'
-						: 'border-transparent text-fg-2 hover:text-fg'}"
-					onclick={() => selectTab('authorizations')}
+					class="text-xs underline opacity-80 hover:opacity-100"
+					onclick={() => (flashBanner = null)}
+				>
+					{t('common.close')}
+				</button>
+			</div>
+		{/if}
+
+		<Tabs.Root
+			value={activeTab}
+			onValueChange={(value) => {
+				if (value) selectTab(value as TabKey);
+			}}
+		>
+			<Tabs.List
+				class="flex gap-1 overflow-x-auto border-b border-border"
+				aria-label={t('account.title')}
+			>
+				<Tabs.Trigger
+					value="authorizations"
+					class="inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:text-fg data-[state=active]:border-fg data-[state=active]:text-fg"
 				>
 					<AppWindow size={14} aria-hidden="true" />
 					<span>{t('account.tabs.authorizations')}</span>
-					<span class="rounded-full bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+					<span class="rounded-md bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
 						{authorizations.length}
 					</span>
-				</button>
+				</Tabs.Trigger>
 
-				<button
-					type="button"
-					role="tab"
-					aria-selected={activeTab === 'bindings'}
-					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
-					'bindings'
-						? 'border-fg text-fg'
-						: 'border-transparent text-fg-2 hover:text-fg'}"
-					onclick={() => selectTab('bindings')}
+				<Tabs.Trigger
+					value="bindings"
+					class="inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:text-fg data-[state=active]:border-fg data-[state=active]:text-fg"
 				>
 					<Link size={14} aria-hidden="true" />
 					<span>{t('account.tabs.bindings')}</span>
-					<span class="rounded-full bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+					<span class="rounded-md bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
 						{bindings.length}
 					</span>
-				</button>
+				</Tabs.Trigger>
 
-				<button
-					type="button"
-					role="tab"
-					aria-selected={activeTab === 'security'}
-					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
-					'security'
-						? 'border-fg text-fg'
-						: 'border-transparent text-fg-2 hover:text-fg'}"
-					onclick={() => selectTab('security')}
+				<Tabs.Trigger
+					value="security"
+					class="inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:text-fg data-[state=active]:border-fg data-[state=active]:text-fg"
 				>
 					<KeyRound size={14} aria-hidden="true" />
 					<span>{t('account.tabs.security')}</span>
-				</button>
+				</Tabs.Trigger>
 
-				<button
-					type="button"
-					role="tab"
-					aria-selected={activeTab === 'activity'}
-					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
-					'activity'
-						? 'border-fg text-fg'
-						: 'border-transparent text-fg-2 hover:text-fg'}"
-					onclick={() => selectTab('activity')}
+				<Tabs.Trigger
+					value="activity"
+					class="inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:text-fg data-[state=active]:border-fg data-[state=active]:text-fg"
 				>
 					<Activity size={14} aria-hidden="true" />
 					<span>{t('account.tabs.activity')}</span>
-				</button>
+				</Tabs.Trigger>
 
-				<button
-					type="button"
-					role="tab"
-					aria-selected={activeTab === 'settings'}
-					class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors {activeTab ===
-					'settings'
-						? 'border-fg text-fg'
-						: 'border-transparent text-fg-2 hover:text-fg'}"
-					onclick={() => selectTab('settings')}
+				<Tabs.Trigger
+					value="settings"
+					class="inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:text-fg data-[state=active]:border-fg data-[state=active]:text-fg"
 				>
 					<Settings size={14} aria-hidden="true" />
 					<span>{t('account.tabs.settings')}</span>
-				</button>
-			</div>
+				</Tabs.Trigger>
+			</Tabs.List>
 
-			<div class="pt-1">
-				{#if activeTab === 'authorizations'}
-					<AuthorizationsTab {authorizations} {catalog} onChanged={loadPortal} />
-				{:else if activeTab === 'bindings'}
-					<BindingsTab {bindings} {upstreams} onChanged={loadPortal} />
-				{:else if activeTab === 'security'}
-					<SecurityTab {identities} {providers} {sessions} onChanged={loadPortal} />
-				{:else if activeTab === 'activity'}
-					<ActivityTab items={activity} />
-				{:else}
-					<SettingsTab {me} onUpdated={loadPortal} />
-				{/if}
+			<div class="pt-5">
+				{#key activeTab}
+					<div in:fly={{ y: 6, duration: 180, easing: cubicOut }}>
+						{#if activeTab === 'authorizations'}
+							<AuthorizationsTab {authorizations} {catalog} onChanged={loadPortal} />
+						{:else if activeTab === 'bindings'}
+							<BindingsTab {bindings} {upstreams} onChanged={loadPortal} />
+						{:else if activeTab === 'security'}
+							<SecurityTab {identities} {providers} {sessions} onChanged={loadPortal} />
+						{:else if activeTab === 'activity'}
+							<ActivityTab items={activity} />
+						{:else}
+							<SettingsTab {me} onUpdated={loadPortal} />
+						{/if}
+					</div>
+				{/key}
 			</div>
-		</div>
-	{/if}
-</SiteLayout>
+		</Tabs.Root>
+	</div>
+{/if}

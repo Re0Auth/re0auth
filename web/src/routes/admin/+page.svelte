@@ -93,15 +93,15 @@
 				{@const Icon = card.icon}
 				<a
 					href={card.href}
-					class="surface-card group flex flex-col justify-between p-4 transition-colors hover:border-border-strong"
+					class="surface-card group flex flex-col justify-between p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-border-strong"
 				>
 					<div class="flex items-center justify-between text-fg-2">
 						<span class="text-xs font-medium">{card.label}</span>
-						<Icon
-							size={15}
-							class="text-fg-3 transition-colors group-hover:text-fg"
-							aria-hidden="true"
-						/>
+						<span
+							class="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-bg text-fg-3 transition-colors group-hover:text-fg"
+						>
+							<Icon size={14} aria-hidden="true" />
+						</span>
 					</div>
 					<div class="mt-3 flex items-baseline justify-between">
 						<span class="text-2xl font-semibold tracking-tight tabular-nums text-fg">
