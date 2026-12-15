@@ -1,4 +1,7 @@
+import { goto } from '$app/navigation';
 import { apiGet, apiPostNoContent, meSchema, type Me } from '#lib/api.ts';
+import { t } from '#lib/i18n.ts';
+import { toast } from '#lib/toast.svelte.ts';
 
 let currentSession = $state<Me | null>(null);
 let loaded = $state(false);
@@ -49,8 +52,18 @@ export async function ensureSession(force = false): Promise<Me | null> {
 	return task;
 }
 
+export async function completeSignOut(message = t('login.signedOut')): Promise<void> {
+	const needsNav = typeof window !== 'undefined' && window.location.pathname !== '/';
+	clearSession();
+	if (needsNav) {
+		await goto('/');
+		window.setTimeout(() => toast.success(message), 140);
+	} else {
+		toast.success(message);
+	}
+}
+
 export async function signOutSession(): Promise<void> {
 	await apiPostNoContent('/api/logout');
-	clearSession();
-	window.location.assign('/login?signed_out=1');
+	await completeSignOut();
 }

@@ -115,6 +115,47 @@ body {
 	view-transition-name: site-header;
 }
 
+/* ---- Theme Toggle Circular Mask View Transition ---- */
+html[data-theme-transition] .site-header-chrome {
+	view-transition-name: none;
+}
+
+html[data-theme-transition]::view-transition-old(root),
+html[data-theme-transition]::view-transition-new(root) {
+	animation: none;
+	mix-blend-mode: normal;
+}
+
+html[data-theme-transition]::view-transition-old(root) {
+	z-index: 1;
+}
+
+html[data-theme-transition]::view-transition-new(root) {
+	z-index: 2;
+}
+
+html[data-theme-transition]::view-transition-group(theme-toggle-button) {
+	animation: none;
+	z-index: 3;
+}
+
+html[data-theme-transition]::view-transition-old(theme-toggle-button) {
+	display: none;
+}
+
+html[data-theme-transition]::view-transition-new(theme-toggle-button) {
+	animation: none;
+	mix-blend-mode: normal;
+	border-radius: var(--theme-toggle-radius, 8px);
+	overflow: hidden;
+}
+
+html[data-theme-transition-still] *,
+html[data-theme-transition-still] *::before,
+html[data-theme-transition-still] *::after {
+	transition: none !important;
+}
+
 .auth-grid-bg {
 	background-image:
 		linear-gradient(to right, color-mix(in oklch, var(--border) 45%, transparent) 1px, transparent 1px),
@@ -192,6 +233,64 @@ body {
 		transition:
 			border-color var(--motion-fast) var(--ease-out),
 			background-color var(--motion-fast) var(--ease-out);
+	}
+
+	.display-watermark {
+		color: color-mix(in oklch, var(--fg) 62%, transparent);
+		-webkit-mask-image: radial-gradient(
+			ellipse 76% 70% at 82% 92%,
+			rgb(0 0 0 / 0.04) 0%,
+			rgb(0 0 0 / 0.16) 44%,
+			rgb(0 0 0 / 0.66) 76%,
+			rgb(0 0 0 / 1) 100%
+		);
+		mask-image: radial-gradient(
+			ellipse 76% 70% at 82% 92%,
+			rgb(0 0 0 / 0.04) 0%,
+			rgb(0 0 0 / 0.16) 44%,
+			rgb(0 0 0 / 0.66) 76%,
+			rgb(0 0 0 / 1) 100%
+		);
+	}
+
+	.display-watermark-wide {
+		color: color-mix(in oklch, var(--fg) 62%, transparent);
+		-webkit-mask-image: radial-gradient(
+			ellipse 64% 80% at 54% 72%,
+			rgb(0 0 0 / 0.04) 0%,
+			rgb(0 0 0 / 0.16) 44%,
+			rgb(0 0 0 / 0.66) 78%,
+			rgb(0 0 0 / 1) 100%
+		);
+		mask-image: radial-gradient(
+			ellipse 64% 80% at 54% 72%,
+			rgb(0 0 0 / 0.04) 0%,
+			rgb(0 0 0 / 0.16) 44%,
+			rgb(0 0 0 / 0.66) 78%,
+			rgb(0 0 0 / 1) 100%
+		);
+	}
+
+	.reveal-block {
+		will-change: opacity, transform, filter;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.reveal-block {
+			opacity: 0;
+			filter: blur(8px);
+			transform: translateY(18px);
+			transition:
+				opacity var(--rb-dur, 680ms) cubic-bezier(0.22, 1, 0.36, 1) var(--rb-delay, 0ms),
+				transform var(--rb-dur, 680ms) cubic-bezier(0.22, 1, 0.36, 1) var(--rb-delay, 0ms),
+				filter var(--rb-dur, 680ms) cubic-bezier(0.22, 1, 0.36, 1) var(--rb-delay, 0ms);
+		}
+
+		.reveal-block.is-visible {
+			opacity: 1;
+			filter: blur(0px);
+			transform: translateY(0);
+		}
 	}
 
 	.mono {

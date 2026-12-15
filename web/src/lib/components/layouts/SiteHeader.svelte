@@ -11,15 +11,12 @@
 		LayoutDashboard,
 		LogOut,
 		Menu,
-		Monitor,
-		Moon,
 		ShieldCheck,
-		Sun,
 		X
 	} from 'lucide-svelte';
+	import ThemeToggle from '#lib/components/ui/ThemeToggle.svelte';
 	import { getLocale, setLocale, t } from '#lib/i18n.ts';
 	import { getSession, isSessionLoaded, signOutSession } from '#lib/session.svelte.ts';
-	import { cycleTheme, getThemeMode } from '#lib/theme.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import { errorMessage } from '#lib/api.ts';
 
@@ -28,7 +25,6 @@
 
 	const me = $derived(getSession());
 	const sessionReady = $derived(isSessionLoaded());
-	const mode = $derived(getThemeMode());
 
 	function toggleLocale(): void {
 		setLocale(getLocale() === 'zh-CN' ? 'en' : 'zh-CN');
@@ -113,20 +109,7 @@
 				<span>{getLocale() === 'zh-CN' ? 'EN' : '中文'}</span>
 			</button>
 
-			<button
-				class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-fg-2 transition-colors hover:border-border-strong hover:text-fg"
-				type="button"
-				aria-label={t('site.theme.toggle')}
-				onclick={cycleTheme}
-			>
-				{#if mode === 'light'}
-					<Sun size={15} aria-hidden="true" />
-				{:else if mode === 'dark'}
-					<Moon size={15} aria-hidden="true" />
-				{:else}
-					<Monitor size={15} aria-hidden="true" />
-				{/if}
-			</button>
+			<ThemeToggle />
 
 			{#if !sessionReady}
 				<div
