@@ -106,6 +106,10 @@
 				<a class="transition-colors hover:text-fg" href="/device">{t('site.nav.device')}</a>
 			{/if}
 			<span class="text-border-strong" aria-hidden="true">·</span>
+			<a class="transition-colors hover:text-fg" href="/legal/terms">{t('legal.terms')}</a>
+			<span class="text-border-strong" aria-hidden="true">·</span>
+			<a class="transition-colors hover:text-fg" href="/legal/privacy">{t('legal.privacy')}</a>
+			<span class="text-border-strong" aria-hidden="true">·</span>
 			<a class="transition-colors hover:text-fg" href="/about">{t('site.nav.about')}</a>
 		</nav>
 	</div>

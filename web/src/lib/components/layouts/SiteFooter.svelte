@@ -12,6 +12,8 @@
 			<span>{t('site.footer.tagline')}</span>
 		</div>
 		<div class="flex flex-wrap items-center gap-5">
+			<a class="transition-colors hover:text-fg" href="/legal/terms">{t('site.footer.terms')}</a>
+			<a class="transition-colors hover:text-fg" href="/legal/privacy">{t('site.footer.privacy')}</a>
 			<a class="transition-colors hover:text-fg" href="/about">{t('site.nav.about')}</a>
 			<a class="transition-colors hover:text-fg" href="/device">{t('site.nav.device')}</a>
 			<a class="transition-colors hover:text-fg" href="/openapi.json">{t('site.footer.openapi')}</a>
