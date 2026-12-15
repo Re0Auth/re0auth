@@ -372,3 +372,178 @@ body {
 	max-width: 680px;
 	line-height: 1.75;
 }
+
+:root {
+	--legal-body: #3f3f46;
+	--legal-strong: #18181b;
+	--legal-heading: #18181b;
+	--legal-meta: #71717a;
+}
+
+:root[data-theme='dark'] {
+	--legal-body: #b4b4bc;
+	--legal-strong: #e4e4e7;
+	--legal-heading: #ededf0;
+	--legal-meta: #8a8a93;
+}
+
+.legal-prose {
+	--tw-prose-body: var(--legal-body);
+	--tw-prose-headings: var(--legal-heading);
+	--tw-prose-bold: var(--legal-strong);
+	--tw-prose-quotes: var(--legal-body);
+	--tw-prose-captions: var(--legal-meta);
+	max-width: none;
+	color: var(--legal-body);
+	font-size: 16px;
+	line-height: 1.85;
+	font-feature-settings: 'halt' 1;
+	text-wrap: pretty;
+}
+
+.legal-prose :where(p, li) {
+	color: var(--legal-body);
+}
+
+.legal-prose :where(strong) {
+	color: var(--legal-strong);
+	font-weight: 600;
+}
+
+.legal-prose h1 {
+	margin: 0;
+	color: var(--legal-heading);
+	font-size: 2.05rem;
+	line-height: 1.2;
+	font-weight: 600;
+	letter-spacing: -0.025em;
+}
+
+.legal-prose > h1 + p {
+	margin: 0.85rem 0 2rem;
+	padding-bottom: 1.15rem;
+	border-bottom: 1px solid color-mix(in oklch, var(--border) 85%, transparent);
+	color: var(--legal-meta);
+	font-size: 13px;
+	line-height: 1.7;
+	letter-spacing: 0.01em;
+}
+
+.legal-prose > h1 + p strong {
+	color: inherit;
+	font-weight: 500;
+}
+
+.legal-prose > h1 + p + h2 {
+	margin-top: 0;
+	padding-top: 0;
+	border-top: 0;
+}
+
+.legal-prose h2 {
+	margin-top: 2.75rem;
+	margin-bottom: 0.9rem;
+	padding-top: 1.5rem;
+	border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
+	color: var(--legal-heading);
+	font-size: 1.3rem;
+	line-height: 1.4;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	scroll-margin-top: 6rem;
+}
+
+.legal-prose h3 {
+	margin-top: 1.9rem;
+	margin-bottom: 0.55rem;
+	color: var(--legal-strong);
+	font-size: 1rem;
+	line-height: 1.55;
+	font-weight: 600;
+	scroll-margin-top: 6rem;
+}
+
+.legal-prose p {
+	margin-top: 0.95rem;
+	margin-bottom: 0.95rem;
+}
+
+.legal-prose ul,
+.legal-prose ol {
+	margin-top: 0.85rem;
+	margin-bottom: 0.95rem;
+	padding-left: 1.35rem;
+}
+
+.legal-prose ul {
+	list-style-type: disc;
+}
+
+.legal-prose ol {
+	list-style-type: decimal;
+}
+
+.legal-prose li {
+	margin-top: 0.3rem;
+	margin-bottom: 0.3rem;
+	padding-left: 0.15rem;
+}
+
+.legal-prose li::marker {
+	color: var(--legal-meta);
+}
+
+.legal-prose li > p {
+	margin-top: 0.3rem;
+	margin-bottom: 0.3rem;
+}
+
+.legal-prose blockquote {
+	margin: 1.15rem 0;
+	padding: 0.85rem 1rem;
+	border-left: 2px solid color-mix(in oklch, var(--accent) 45%, var(--border-strong));
+	border-radius: 0 8px 8px 0;
+	background: color-mix(in oklch, var(--fg) 4%, transparent);
+	color: var(--fg);
+	font-style: normal;
+	font-weight: 400;
+	quotes: none;
+}
+
+.legal-prose blockquote p {
+	margin: 0;
+	color: inherit;
+}
+
+.legal-prose blockquote p + p {
+	margin-top: 0.5rem;
+}
+
+.legal-prose blockquote p::before,
+.legal-prose blockquote p::after {
+	content: none;
+}
+
+.legal-prose blockquote strong {
+	color: inherit;
+	font-weight: 400;
+}
+
+.legal-prose a {
+	color: var(--accent);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+}
+
+.legal-prose code {
+	padding: 0.12em 0.35em;
+	border-radius: 4px;
+	background: color-mix(in oklch, var(--fg) 6%, transparent);
+	color: var(--legal-strong);
+	font-size: 0.9em;
+}
+
+.legal-prose hr {
+	margin: 2rem 0;
+	border-color: var(--border);
+}
