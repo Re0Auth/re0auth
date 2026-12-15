@@ -141,7 +141,7 @@
 </script>
 
 <button
-	class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-2 transition-colors duration-150 hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-link focus-visible:outline-none {className}"
+	class="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-2 transition-colors duration-150 hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-link focus-visible:outline-none sm:size-8 {className}"
 	type="button"
 	aria-label={t('site.theme.toggle')}
 	title={isDark ? t('site.theme.light') : t('site.theme.dark')}

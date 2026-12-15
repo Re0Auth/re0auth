@@ -39,7 +39,7 @@
 
 	const locale = $derived(currentLocale());
 
-	const PUNCT_ATTACH = /^[，。、；：！？,.!?;:）】》」』”’·]+$/;
+	const PUNCT_ATTACH = /^[，。、；：！？,.!?;:）】》」』”’·-]+$/;
 
 	function splitChunk(raw: string, loc: string, mode: 'word' | 'char'): string[] {
 		if (!raw) return [];

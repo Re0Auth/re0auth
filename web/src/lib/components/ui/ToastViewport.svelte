@@ -57,10 +57,10 @@
 			{:else}
 				<Info size={17} class="mt-0.5 shrink-0 text-link" aria-hidden="true" />
 			{/if}
-			<p class="min-w-0 flex-1 leading-snug text-fg">{item.message}</p>
+			<p class="min-w-0 flex-1 leading-snug text-fg max-sm:wrap-anywhere">{item.message}</p>
 			<button
 				type="button"
-				class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+				class="-m-2 inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-hover hover:text-fg sm:m-0 sm:size-5"
 				aria-label="Dismiss"
 				onclick={() => dismissToast(item.id)}
 			>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
+	import { ChevronDown } from 'lucide-svelte';
 	import SteppedToc from '#lib/components/ui/SteppedToc.svelte';
 	import type { LegalHeading } from '#lib/legal.ts';
 	import SiteLayout from './SiteLayout.svelte';
@@ -140,9 +141,11 @@
 			{#if headings.length}
 				<details
 					bind:this={mobileDetails}
-					class="mt-6 rounded-xl border border-border bg-surface px-4 py-3 lg:hidden"
+					class="group mt-6 rounded-xl border border-border bg-surface lg:hidden"
 				>
-					<summary class="flex cursor-pointer items-center gap-2 text-sm font-medium text-fg-2">
+					<summary
+						class="flex cursor-pointer items-center gap-2 px-4 py-3 text-sm font-medium text-fg-2 [&::-webkit-details-marker]:hidden"
+					>
 						<svg
 							width="14"
 							height="14"
@@ -156,8 +159,15 @@
 							<path d="M2.5 4h11M2.5 8h7.5M2.5 12h9.5" />
 						</svg>
 						<span>{t('legal.toc')}</span>
+						<ChevronDown
+							size={16}
+							class="ml-auto transition-transform group-open:rotate-180"
+							aria-hidden="true"
+						/>
 					</summary>
-					<div class="mt-3">
+					<div
+						class="mx-4 mb-3 max-h-[min(55dvh,32rem)] mask-b-from-[calc(100%-1rem)] overflow-y-auto overscroll-contain"
+					>
 						<SteppedToc
 							{headings}
 							{activeStart}

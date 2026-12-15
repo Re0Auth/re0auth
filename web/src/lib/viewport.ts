@@ -67,7 +67,8 @@ export const virtualViewport: Action<HTMLElement, VirtualViewportOptions> = (nod
 	}
 
 	if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-		emitState(true);
+		options.onEnter?.();
+		options.onChange?.(true);
 		return {};
 	}
 

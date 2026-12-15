@@ -112,15 +112,15 @@
 
 	<!-- Top column headers -->
 	<div
-		class="relative z-10 mb-4 grid grid-cols-[29.6%_40.8%_29.6%] items-center text-xs font-medium tracking-wider text-fg-3 uppercase"
+		class="relative z-10 mb-2 grid grid-cols-[29.6%_40.8%_29.6%] items-center text-center text-xs font-medium text-balance text-fg-3 sm:mb-4 sm:tracking-wider sm:uppercase"
 	>
-		<span class="truncate">{t('home.diagram.upstream')}</span>
-		<span class="truncate text-center">{t('home.diagram.hub')}</span>
-		<span class="truncate text-right">{t('home.diagram.downstream')}</span>
+		<span class="sm:text-left lg:truncate">{t('home.diagram.upstream')}</span>
+		<span class="lg:truncate">{t('home.diagram.hub')}</span>
+		<span class="sm:text-right lg:truncate">{t('home.diagram.downstream')}</span>
 	</div>
 
 	<!-- Main topology canvas -->
-	<div class="relative z-10 h-[300px] sm:h-[340px] lg:h-[364px]">
+	<div class="relative z-10 h-63 sm:h-[340px] lg:h-[364px]">
 		<!-- Connecting SVG curves + flowing pulses -->
 		<svg
 			class="pointer-events-none absolute inset-0 h-full w-full"
@@ -180,13 +180,13 @@
 		<!-- 3-column HTML node layout aligned with the SVG coordinates -->
 		<div class="relative z-10 grid h-full grid-cols-[29.6%_40.8%_29.6%] items-center">
 			<!-- Left: Upstream services -->
-			<div class="grid h-full grid-rows-3 items-center">
+			<div class="grid h-full grid-rows-3 items-center max-lg:grid-cols-1">
 				{#each upstreams as item, i (item.id)}
 					{@const Icon = item.icon}
 					{@const active = currentRoute.upstreamIndex === i}
 					<button
 						type="button"
-						class="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-3 text-left transition-all duration-200 sm:gap-3 sm:px-3.5 sm:py-3.5 {active
+						class="group flex h-18 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-1 transition-all duration-200 sm:h-auto sm:flex-row sm:gap-2 sm:p-2.5 sm:text-left md:gap-3 md:p-3.5 {active
 							? 'border-link/60 bg-surface shadow-xs'
 							: 'border-border/80 bg-surface/65 hover:border-border-strong hover:bg-surface'}"
 						onmouseenter={() => focusUpstream(i)}
@@ -194,7 +194,7 @@
 						onclick={() => focusUpstream(i)}
 					>
 						<span
-							class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border transition-colors sm:h-9 sm:w-9 {active
+							class="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border transition-colors sm:size-9 {active
 								? 'border-link/40 bg-bg text-link'
 								: 'border-border bg-bg text-fg-2 group-hover:text-fg'}"
 						>
@@ -213,8 +213,8 @@
 								/>
 							{/if}
 						</span>
-						<span class="min-w-0 flex-1">
-							<span class="block truncate text-[13px] font-semibold text-fg sm:text-sm">{item.name}</span>
+						<span class="min-w-0 sm:flex-1">
+							<span class="block text-xs font-semibold text-fg max-lg:text-balance sm:text-sm lg:truncate">{item.name}</span>
 							<span class="mono hidden truncate text-[11px] text-fg-3 sm:block">{item.tag}</span>
 						</span>
 					</button>
@@ -222,7 +222,7 @@
 			</div>
 
 			<!-- Center: Re0Auth Hub -->
-			<div class="flex items-center justify-center px-2">
+			<div class="flex items-center justify-center sm:px-2">
 				<div class="relative flex w-[78%] max-w-[196px] flex-col items-center">
 					<div
 						class="hub-halo pointer-events-none absolute -inset-4 rounded-2xl"
@@ -230,17 +230,17 @@
 					></div>
 
 					<div
-						class="relative w-full rounded-2xl border border-border-strong bg-surface px-4 py-7 text-center shadow-sm"
+						class="relative w-full rounded-2xl border border-border-strong bg-surface px-1 py-4 text-center shadow-sm sm:px-4 sm:py-7"
 					>
 						<div
-							class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-fg shadow-xs"
+							class="mx-auto flex size-10 items-center justify-center rounded-xl bg-primary text-primary-fg shadow-xs sm:size-14 sm:rounded-2xl"
 						>
-							<KeyRound size={26} strokeWidth={2.2} aria-hidden="true" />
+							<KeyRound size={26} class="max-sm:size-5" strokeWidth={2.2} aria-hidden="true" />
 						</div>
-						<div class="mt-3.5 text-xl font-bold tracking-tight text-fg">
+						<div class="mt-2 text-base font-bold tracking-tight text-fg sm:mt-3.5 sm:text-xl">
 							{t('site.brand')}
 						</div>
-						<div class="mono mt-1 text-xs text-fg-3">
+						<div class="mono mt-1 text-[11px] text-fg-3 max-sm:px-1 max-sm:text-balance sm:text-xs">
 							{t('home.diagram.protocol')}
 						</div>
 					</div>
@@ -248,13 +248,13 @@
 			</div>
 
 			<!-- Right: Downstream services -->
-			<div class="grid h-full grid-rows-3 items-center">
+			<div class="grid h-full grid-rows-3 items-center max-lg:grid-cols-1">
 				{#each downstreams as item, i (item.id)}
 					{@const Icon = item.icon}
 					{@const active = currentRoute.downstreamIndex === i}
 					<button
 						type="button"
-						class="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-3 text-left transition-all duration-200 sm:gap-3 sm:px-3.5 sm:py-3.5 {active
+						class="group flex h-18 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-1 transition-all duration-200 sm:h-auto sm:flex-row sm:gap-2 sm:p-2.5 sm:text-left md:gap-3 md:p-3.5 {active
 							? 'border-link/60 bg-surface shadow-xs'
 							: 'border-border/80 bg-surface/65 hover:border-border-strong hover:bg-surface'}"
 						onmouseenter={() => focusDownstream(i)}
@@ -262,14 +262,14 @@
 						onclick={() => focusDownstream(i)}
 					>
 						<span
-							class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors sm:h-9 sm:w-9 {active
+							class="flex size-7 shrink-0 items-center justify-center rounded-lg border transition-colors sm:size-9 {active
 								? 'border-link/30 bg-link/10 text-link'
 								: 'border-border bg-bg text-fg-2 group-hover:text-fg'}"
 						>
 							<Icon size={16} aria-hidden="true" />
 						</span>
-						<span class="min-w-0 flex-1">
-							<span class="block truncate text-[13px] font-semibold text-fg sm:text-sm">{item.name}</span>
+						<span class="min-w-0 sm:flex-1">
+							<span class="block text-xs font-semibold text-fg max-lg:text-balance sm:text-sm lg:truncate">{item.name}</span>
 							<span class="mono hidden truncate text-[11px] text-fg-3 sm:block">{item.tag}</span>
 						</span>
 					</button>
@@ -280,7 +280,7 @@
 
 	<!-- Editorial figure caption / live route bar -->
 	<div
-		class="relative z-10 mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3.5 text-xs text-fg-2"
+		class="relative z-10 mt-3 flex flex-col flex-wrap items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-fg-2 sm:mt-6 sm:flex-row sm:justify-between sm:gap-2 sm:pt-3.5"
 	>
 		<div class="flex min-w-0 items-center gap-2">
 			<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-link" aria-hidden="true"></span>

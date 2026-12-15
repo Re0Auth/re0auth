@@ -50,7 +50,7 @@
 	<nav
 		class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8"
 	>
-		<div class="flex items-center gap-6">
+		<div class="flex shrink-0 items-center gap-6">
 			<a href="/" class="flex items-center gap-2 text-sm font-semibold tracking-tight text-fg">
 				<span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-fg">
 					<KeyRound size={13} strokeWidth={2.2} aria-hidden="true" />
@@ -58,7 +58,7 @@
 				<span>{t('site.brand')}</span>
 			</a>
 
-			<div class="hidden items-center gap-1 sm:flex">
+			<div class="hidden items-center gap-1 md:flex">
 				<a
 					class="rounded-lg px-2.5 py-1.5 text-sm transition-colors {isNavActive('/about')
 						? 'bg-hover font-medium text-fg'
@@ -98,9 +98,9 @@
 			</div>
 		</div>
 
-		<div class="flex items-center gap-1.5">
+		<div class="flex min-w-0 items-center gap-1.5">
 			<button
-				class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg-2 transition-colors hover:border-border-strong hover:text-fg"
+				class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg-2 transition-colors hover:border-border-strong hover:text-fg md:h-8"
 				type="button"
 				onclick={toggleLocale}
 				aria-label={t('language')}
@@ -109,27 +109,27 @@
 				<span>{getLocale() === 'zh-CN' ? 'EN' : '中文'}</span>
 			</button>
 
-			<ThemeToggle />
+			<ThemeToggle class="sm:max-md:size-10" />
 
 			{#if !sessionReady}
 				<div
-					class="hidden h-8 w-20 animate-pulse rounded-lg border border-border bg-surface-2/60 sm:block"
+					class="hidden h-8 w-20 animate-pulse rounded-lg border border-border bg-surface-2/60 md:block"
 					aria-hidden="true"
 				></div>
 			{:else if !me}
-				<a class="btn-primary compact hidden sm:inline-flex" href="/login">
+				<a class="btn-primary compact hidden md:inline-flex" href="/login">
 					{t('site.nav.login')}
 				</a>
 			{:else}
 				<DropdownMenu.Root bind:open={menuOpen}>
 					<DropdownMenu.Trigger
-						class="hidden h-8 items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg transition-colors hover:border-border-strong sm:inline-flex"
+						class="hidden h-8 min-w-0 items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg transition-colors hover:border-border-strong md:inline-flex"
 					>
 						<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
 						<span class="max-w-36 truncate">{me.user.display_name}</span>
 						<ChevronDown
 							size={13}
-							class="text-fg-3 transition-transform duration-150 {menuOpen ? 'rotate-180' : ''}"
+							class="shrink-0 text-fg-3 transition-transform duration-150 {menuOpen ? 'rotate-180' : ''}"
 							aria-hidden="true"
 						/>
 					</DropdownMenu.Trigger>
@@ -192,7 +192,7 @@
 			{/if}
 
 			<button
-				class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg sm:hidden"
+				class="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg md:hidden"
 				type="button"
 				aria-label="Menu"
 				aria-expanded={open}
@@ -205,10 +205,10 @@
 
 	{#if open}
 		<div
-			class="border-t border-border bg-surface px-4 py-3 sm:hidden"
+			class="max-h-[calc(100dvh-3.5rem-1px)] overflow-y-auto overscroll-contain border-t border-border bg-surface px-4 py-3 md:hidden"
 			transition:slide={{ duration: 160, easing: cubicOut }}
 		>
-			<div class="grid gap-1">
+			<div class="grid gap-1 *:flex *:min-h-11 *:items-center">
 				<a
 					class="rounded-lg px-2.5 py-2 text-sm text-fg-2 hover:bg-hover hover:text-fg"
 					href="/about"

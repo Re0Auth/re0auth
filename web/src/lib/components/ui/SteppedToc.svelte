@@ -147,7 +147,7 @@
 		{/if}
 	{/if}
 
-	<ul bind:this={listEl} class="relative text-[13px]">
+	<ul bind:this={listEl} class="relative text-sm lg:text-[13px]">
 		{#each headings as heading, index (index)}
 			{@const isActive = index >= activeStart && index <= activeEnd}
 			<li>
@@ -157,7 +157,7 @@
 					href={`#legal-heading-${index}`}
 					aria-current={index === activeStart ? 'location' : undefined}
 					onclick={() => onSelect?.()}
-					class="block py-1.5 pr-2 leading-[1.45] transition-colors duration-150 {heading.level === 3
+					class="block py-3 leading-5 transition-colors duration-150 lg:py-1.5 lg:pr-2 lg:leading-[1.45] {heading.level === 3
 						? 'pl-[30px]'
 						: 'pl-5'} {isActive
 						? 'text-link'

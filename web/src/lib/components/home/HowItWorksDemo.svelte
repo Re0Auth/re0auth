@@ -147,14 +147,14 @@
 			{@const shown = Boolean(visibleSteps[step.id])}
 			{@const playing = Boolean(playingSteps[step.id])}
 			<article
-				class="flex min-h-[58vh] items-center py-20 sm:min-h-[66vh] sm:py-28 lg:min-h-[74vh] lg:py-32"
+				class="flex items-center py-10 max-sm:text-pretty sm:min-h-[66vh] sm:py-28 lg:min-h-[74vh] lg:py-32"
 				aria-labelledby="howto-step-{step.id}"
 				use:virtualViewport={{
 					onEnter: () => revealStep(step.id),
 					onChange: (inView) => setStepPlaying(step.id, inView)
 				}}
 			>
-				<div class="grid w-full gap-10 lg:grid-cols-12 lg:items-center lg:gap-14">
+				<div class="grid w-full grid-cols-1 gap-6 sm:gap-10 lg:grid-cols-12 lg:items-center lg:gap-14">
 					<!-- Text explanation side with giant radial-fading solid numeral -->
 					<div class="lg:col-span-5 {reversed ? 'lg:order-2' : 'lg:order-1'}">
 						<div class="relative">
@@ -170,7 +170,7 @@
 							<div class="relative z-10 pt-11 pl-8 sm:pt-14 sm:pl-10">
 								<h3
 									id="howto-step-{step.id}"
-									class="text-xl font-semibold tracking-tight text-fg sm:text-2xl"
+									class="text-xl font-semibold tracking-tight text-fg max-sm:text-balance sm:text-2xl"
 								>
 									<SemanticReveal
 										text={step.title}
@@ -193,10 +193,10 @@
 							</div>
 						</div>
 
-						<ul class="mt-6 divide-y divide-border/60 border-t border-border/60">
+						<ul class="mt-4 divide-y divide-border/60 border-t border-border/60 sm:mt-6">
 							{#each step.points as point, pIdx (point)}
 								<li
-									class="flex items-baseline gap-3 py-3 text-xs leading-relaxed text-fg-2 sm:text-[13.5px]"
+									class="flex items-baseline gap-3 py-2.5 text-[13px] leading-relaxed text-fg-2 sm:py-3 sm:text-[13.5px]"
 								>
 									<span class="mono shrink-0 text-[11px] text-fg-3">{pIdx + 1}</span>
 									<SemanticReveal
@@ -220,13 +220,13 @@
 						style="--rb-delay: 240ms; --rb-dur: 720ms;"
 					>
 						<div
-							class="relative flex min-h-[328px] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs sm:min-h-[364px] lg:min-h-[384px]"
+							class="relative flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs sm:min-h-[364px] lg:min-h-[384px]"
 						>
 							<!-- Mini window bar -->
 							<div
-								class="relative flex items-center justify-between gap-3 border-b border-border/80 bg-bg/70 px-4 py-2.5"
+								class="relative flex items-center justify-between gap-3 border-b border-border/80 bg-bg/70 px-2.5 py-2 sm:px-4 sm:py-2.5"
 							>
-								<div class="flex items-center gap-1.5" aria-hidden="true">
+								<div class="hidden items-center gap-1.5 min-[380px]:flex" aria-hidden="true">
 									<span class="h-2.5 w-2.5 rounded-full bg-border-strong/80"></span>
 									<span class="h-2.5 w-2.5 rounded-full bg-border-strong/80"></span>
 									<span class="h-2.5 w-2.5 rounded-full bg-border-strong/80"></span>
@@ -257,7 +257,7 @@
 							</div>
 
 							<!-- Stage canvas -->
-							<div class="relative flex flex-1 items-center justify-center bg-bg/40 p-5 sm:p-7">
+							<div class="relative flex flex-1 items-center justify-center bg-bg/40 p-3 sm:p-7">
 								<div class="stage-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
 
 								<div
@@ -521,9 +521,9 @@
 											</div>
 
 											<!-- Stage 2 & 3: Anchored Left (Code + App) | In-Place Right (Scopes -> Approved) -->
-											<div class="dev-stage-review absolute inset-0 flex items-center">
+											<div class="dev-stage-review flex items-center sm:absolute sm:inset-0">
 												<div
-													class="grid w-full grid-cols-1 items-center gap-4 sm:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] sm:gap-0"
+													class="grid w-full grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] sm:gap-0"
 												>
 													<!-- Left column stays fixed across approval -->
 													<div class="space-y-2.5 sm:pr-4">
@@ -560,10 +560,10 @@
 													</div>
 
 													<!-- Right column swaps in-place from Scopes -> Approved -->
-													<div class="relative min-h-[164px] sm:border-l sm:border-border/80 sm:pl-4">
+													<div class="relative min-h-32 sm:min-h-[164px] sm:border-l sm:border-border/80 sm:pl-4">
 														<!-- Right A: Requested Permissions + Deny/Approve -->
 														<div
-															class="dev-right-scopes absolute inset-0 flex flex-col justify-center space-y-2.5 sm:pl-4"
+															class="dev-right-scopes flex flex-col justify-center space-y-2.5 sm:absolute sm:inset-0 sm:pl-4"
 														>
 															<div>
 																<div
@@ -633,7 +633,7 @@
 									{:else}
 										<!-- Step 4: Downstream Bot / App perspective (/b30 chat reply) -->
 										<div class="relative">
-										<div class="surface-card space-y-3 p-4 shadow-sm">
+										<div class="surface-card space-y-3 p-3 shadow-sm sm:p-4">
 											<!-- Player sends /b30 slash command -->
 											<div class="flex items-center justify-between gap-2">
 												<div class="flex items-center gap-2">
@@ -653,8 +653,8 @@
 											</div>
 
 											<!-- Bot reply card -->
-											<div class="loop-banner space-y-2.5 border-l-2 border-link/60 pl-3">
-												<div class="flex items-center justify-between gap-2">
+											<div class="loop-banner space-y-2.5 border-l-2 border-link/60 pl-2 sm:pl-3">
+												<div class="flex items-center justify-between gap-2 max-sm:flex-wrap max-sm:gap-y-1">
 													<div class="flex items-center gap-1.5">
 														<span
 															class="flex h-5 w-5 items-center justify-center rounded-md bg-primary text-primary-fg"
@@ -678,17 +678,19 @@
 														<span class="mono text-xs font-semibold text-link">RKS 16.24</span>
 													</div>
 
-													<div class="grid grid-cols-3 gap-1.5">
+													<div class="grid gap-1.5 sm:grid-cols-3">
 														{#each sampleScores as score (score.title)}
-															<div class="rounded-md border border-border/80 bg-surface px-2 py-1.5">
-																<div class="truncate text-[10px] font-medium text-fg">
+															<div
+																class="rounded-md border border-border/80 bg-surface px-2 py-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_3rem_2.5rem] max-sm:items-center max-sm:gap-2"
+															>
+																<div class="truncate text-[11px] font-medium text-fg sm:text-[10px]">
 																	{score.title}
 																</div>
-																<div class="mono mt-0.5 flex items-center justify-between text-[9px] text-fg-3">
+																<div class="mono flex items-center justify-between text-[10px] text-fg-3 sm:mt-0.5 sm:text-[9px]">
 																	<span>{score.diff}</span>
 																	<span class="font-semibold text-success">{score.grade}</span>
 																</div>
-																<div class="mono mt-0.5 text-[10px] text-fg-2">{score.acc}</div>
+																<div class="mono text-[10px] text-fg-2 max-sm:text-right sm:mt-0.5">{score.acc}</div>
 															</div>
 														{/each}
 													</div>
@@ -1610,6 +1612,14 @@
 	}
 
 	/* Step 3: After OTP auto-submits into split review, glide to "Approve device" and click (54%) */
+	@media (width < 40rem) {
+		.vcursor-authorize {
+			/* The stacked review ends with two equal-width buttons. */
+			--approve-x: 75%;
+			--approve-y: calc(100% - 1.5rem);
+		}
+	}
+
 	@keyframes kf-vcursor-authorize {
 		0%,
 		39% {
@@ -1622,8 +1632,8 @@
 		}
 		50%,
 		58% {
-			left: 85%;
-			top: 76%;
+			left: var(--approve-x, 85%);
+			top: var(--approve-y, 76%);
 			opacity: 1;
 		}
 		67% {

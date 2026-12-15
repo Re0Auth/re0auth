@@ -68,7 +68,7 @@
 				{@const label = formatProviderName(provider.name, provider.display_name)}
 				<button
 					type="button"
-					class="btn-secondary group min-h-11 w-full justify-between px-4"
+					class="btn-secondary group min-h-11 w-full justify-between px-4 max-sm:py-2 max-sm:text-left"
 					onclick={() => startLogin(returnTo, provider.name)}
 				>
 					<span class="flex items-center gap-3">
@@ -77,7 +77,7 @@
 					</span>
 					<ArrowRight
 						size={15}
-						class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg"
+						class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg max-sm:shrink-0"
 						aria-hidden="true"
 					/>
 				</button>

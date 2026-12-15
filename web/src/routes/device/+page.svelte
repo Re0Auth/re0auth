@@ -140,13 +140,13 @@
 	{#if displayPending}
 		<div class="w-full space-y-4">
 			<div class="flex items-center justify-between gap-3">
-				<h1 class="text-2xl font-bold tracking-tight text-fg lg:text-[26px]">
+				<h1 class="text-xl font-bold tracking-tight text-fg sm:text-2xl lg:text-[26px]">
 					{t('device.title')}
 				</h1>
 				{#if !resultState}
 					<button
 						type="button"
-						class="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+						class="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg max-sm:min-h-10 max-sm:shrink-0"
 						onclick={resetToCodeEntry}
 					>
 						<ArrowLeft size={12} aria-hidden="true" />
@@ -190,13 +190,13 @@
 			<div class="banner-info">
 				<span>{t('device.signInRequired')}</span>
 			</div>
-			<a class="btn-primary w-full" href={returnHref}>
+			<a class="btn-primary w-full max-sm:min-h-11" href={returnHref}>
 				<span>{t('device.signInNow')}</span>
 				<ArrowRight size={15} aria-hidden="true" />
 			</a>
 		</div>
 	{:else if inReview}
-		<div class="grid items-center">
+		<div class="grid items-center max-sm:grid-cols-1">
 			{#key resultState || 'pending'}
 				<div
 					class="col-start-1 row-start-1"
@@ -254,7 +254,7 @@
 							<div class="grid grid-cols-2 gap-2.5 pt-1">
 								<button
 									type="button"
-									class="btn-secondary"
+									class="btn-secondary max-sm:min-h-11 max-sm:px-2"
 									disabled={deciding !== ''}
 									onclick={() => handleDecide('deny')}
 								>
@@ -262,7 +262,7 @@
 								</button>
 								<button
 									type="button"
-									class="btn-primary"
+									class="btn-primary max-sm:min-h-11 max-sm:px-2"
 									disabled={deciding !== ''}
 									onclick={() => handleDecide('approve')}
 								>
@@ -275,8 +275,9 @@
 			{/key}
 		</div>
 	{:else}
+		<!-- Keep the code boxes above the on-screen keyboard on narrow screens. -->
 		<form
-			class="space-y-4"
+			class="space-y-4 max-sm:portrait:pb-[20dvh]"
 			onsubmit={(e) => {
 				e.preventDefault();
 				if (userCode.replace('-', '').length === 8) {
