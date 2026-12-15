@@ -44,7 +44,7 @@ def fetch(base_url, connector, resource, token, params=None):
 def device_access_token(base_url, client_id):
     fields = {
         "client_id": client_id,
-        "scope": "openid prober.records.read maimai.lxns.read",
+        "scope": "openid maimai.diving_fish.read maimai.lxns.read",
     }
     secret = os.environ.get("RE0AUTH_TEST_CLIENT_SECRET")
     if secret:
