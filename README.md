@@ -1,92 +1,116 @@
 # Re0Auth
 
-音游数据的身份与委托授权层：对下游是标准 OAuth 2.0 / OIDC 授权中心与网关，对上游是联邦客户端。**卖点是下游不必再维护游戏登录态**——玩家只授权一次，之后每个下游一次点击接入，可单独撤销。Rust 编写，单二进制加 SQLite，可自托管。
+Re0Auth 是一个面向音游工具/机器人开发者与自托管运维者的单二进制身份与委托授权网关（Rust + SQLite + 内嵌 SvelteKit 前端），用于避免每个下游应用或 Bot 重复收集并维护玩家的游戏账号登录态；它通过对下游提供标准 OAuth 2.0 / OIDC 授权中心与统一数据网关、对上游作为联邦客户端管理绑定凭据，让玩家一次绑定后即可按需授权给多个下游应用并随时单独撤销。
 
-上游凭据由 Connector 承担（可持有根凭证，只进独立加密存储或内存中转）；内核不存根凭证是工程卫生规则，不是安全承诺（ADR-0041）。
+## 效果演示
 
-当前状态：可运行的最小后端切片与最小 SvelteKit 静态 SPA。后端包含 SQLite 存储、授权码/同意/刷新/设备流、token introspection、外部 OIDC 登录、Session/CSRF、一次性设备批准票据与 14 条 `/api/admin/*` 管理接口；前端包含 `/login`、`/consent`、`/device`、`/account` 账号授权管理与 `/admin` 管理后台（总览、客户端、用户、绑定、审计、连接器）。界面与服务端页面支持 `zh-CN`/`en`；Prometheus `/metrics` 默认关闭。Playwright 浏览器 E2E 覆盖登录、同意、设备批准、绑定上游、管理后台与挂载新登录方式六条真实路径（7 个用例）。
-
-下游接入样例在 [`examples/python`](examples/python)：设备流 → 调网关 → 撤销，零依赖，只用标准库。
-
-## 构建
-
-`rust-embed` 在编译时读取 `web/build`，所以干净环境先构建 SPA：
+下面使用仓库内置的零依赖 Python 下游机器人样例 [`examples/python/re0auth_bot.py`](examples/python/re0auth_bot.py)，演示完整的「设备流授权 → 调网关取数 → 撤销令牌」闭环（以下输入参数与输出均为**样例数据**，不包含真实密钥或玩家凭据）：
 
 ```sh
-sh tools/build-all.sh
+python3 examples/python/re0auth_bot.py \
+  --issuer http://127.0.0.1:8080 \
+  --client-id <client_id> \
+  --connector phihub \
+  --resource save_info \
+  --scope "openid profile phigros.phihub.read"
 ```
 
-脚本等价于先构建 SPA，再编译 release 二进制。最终二进制自带 SPA，不需要 Node 运行时。
+运行后终端会输出授权链接与设备码，用户在浏览器打开并批准后，脚本自动换取令牌、请求网关并撤销：
 
-## 安装
+```text
+1. 打开下面的地址，输入设备码：
+   http://127.0.0.1:8080/device?user_code=ABCD-EFGH
+   设备码：ABCD-EFGH
+   有效期：600 秒
+2. 已拿到访问令牌（不打印，避免进日志）
+3. 网关返回的归一化信封：
+   upstream   = phihub
+   fetched_at = 2026-12-15T02:30:00Z
+   stability  = normalized
+   data       = {"player_id": "example-player", "rks": 15.82}
+4. 已撤销令牌；再调用网关会得到 401 invalid_token
+```
 
-镜像已发布到两个仓库，内容完全相同（同一 digest，支持 `linux/amd64` 与 `linux/arm64`）：
+完整的机器人接入步骤与常见协议细节见 [`examples/python/README.md`](examples/python/README.md)，所有 HTTP 接口与数据结构定义以仓库根目录的 [`openapi.json`](openapi.json) 为准。
+
+## 功能与边界
+
+### 已实现能力
+
+- **标准 OAuth 2.0 / OIDC 授权中心**：支持授权码流、同意页、刷新令牌、设备授权流（RFC 8628）、令牌内省（Introspection）与撤销（RFC 7009）。
+- **多外部身份源登录**：通过 `[[identity_providers]]` 接入外部 OIDC / OAuth2 ，支持多登录方式绑定与新用户引导页（`/onboarding`）。
+- **声明式上游连接器与数据网关**：通过 `[[connectors]]` 注册上游 JSON 资源（`/api/v1/upstreams/{connector}/{resource}`）与二进制资产（`/api/v1/assets/{connector}/{resource}`），支持字段归一化视图（`view`）、游标/本地分页、参数白名单、响应缓存与分层限流。
+- **单二进制内嵌 Web 界面**：编译期嵌入 SvelteKit 静态 SPA，提供 `/login`、`/consent`、`/device`、`/account`（上游绑定与客户端授权管理）与 `/admin`（总览、客户端、用户、绑定、审计、连接器管理），支持 `zh-CN` / `en` 双语切换与主题切换。
+- **运维与安全机制**：SQLite 持久化、主密钥加密存储上游凭据、CLI 密钥轮换（`rotate-signing-key` / `rotate-credentials`）、配置静态校验（`--check-config`）、`/healthz` 与 `/readyz` 健康探针，以及可选的 Prometheus `/metrics`（默认关闭）。
+
+### 当前边界与限制
+
+- **单机存储模型**：面向单机自托管（SQLite），不内置多节点分布式存储或集群状态同步。
+- **不内置 TLS 终止**：服务只监听明文 HTTP，对外提供服务时需置于反向代理之后由代理处理 TLS 与 HSTS，并显式配置 `server.trusted_proxies`。
+
+## 快速开始
+
+### 前置条件
+
+- **Docker 部署**：Docker（官方镜像支持 `linux/amd64` 与 `linux/arm64`，容器内以非 root UID/GID `65532` 运行）以及 `openssl`（用于生成主密钥）。
+- **从源码构建（可选）**：Rust `1.100.0`（见 [`rust-toolchain.toml`](rust-toolchain.toml)，MSRV `1.98` / edition `2024`）、Node.js `>= 24` 与 `pnpm 11.8.0`（见 [`web/package.json`](web/package.json)）；Linux 下编译 `aws-lc-sys` 另需 `cmake` 与 `perl`。
+
+### 方式一：Docker 启动（推荐）
+
+#### 1. 拉取镜像
+
+两个仓库内容完全一致（同一 digest）：
 
 ```sh
-# 国内
+# 国内镜像
 docker pull docker.cnb.cool/r-0semi/re0auth:latest
 
-# 国际
+# 国际镜像
 docker pull ghcr.io/re0auth/re0auth:latest
 ```
 
-镜像以 UID/GID `65532` 非 root 运行，只往 `/app/data` 写入。
+#### 2. 准备数据目录与主密钥
 
-### 1. 准备数据目录与密钥
-
-主密钥与签名密钥必须先生成，服务不会替你创建主密钥：
+主密钥必须预先生成，服务不会自动创建主密钥（签名密钥 `signing-key.pem` 在首次启动时会自动生成，也可预先生成）；**切勿将任何密钥文件提交到仓库**：
 
 ```sh
 umask 077
 mkdir -p data/keys
 
-# 32 字节主密钥（64 位 hex），丢失后已加密的上游凭据无法恢复
+# 生成 32 字节主密钥（64 位 hex）；丢失后已加密的上游凭据将无法恢复
 openssl rand -hex 32 > data/keys/master.key
+chmod 600 data/keys/master.key
 
-# RS256 签名密钥（PKCS#8 PEM）；没有时启动会自动生成
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-  -out data/keys/signing-key.pem
-
-chmod 600 data/keys/master.key data/keys/signing-key.pem
-# 容器以 65532 运行，所以目录归属必须交给它
+# 容器进程以 UID/GID 65532 运行，数据目录需归属该用户
 sudo chown -R 65532:65532 data
 ```
 
-### 2. 启动
+#### 3. 启动容器
+
+下面示例直接复用镜像内置的 [`config.docker.toml`](config.docker.toml)，并通过环境变量把 `issuer` 设为对外访问地址（多服务编排也可直接参考 [`docker-compose.yml`](docker-compose.yml)）：
 
 ```sh
 docker run -d --name re0auth \
   -p 127.0.0.1:8080:8080 \
   -v "$PWD/data:/app/data" \
+  -e RE0AUTH_SERVER__ISSUER=https://auth.example.com \
   docker.cnb.cool/r-0semi/re0auth:latest
 ```
 
-镜像自带一份 [`config.docker.toml`](config.docker.toml)，挂载为 `/app/config.toml`。默认 `issuer` 是 `http://127.0.0.1:8080`，**对外服务前必须改成你的公网地址**，否则下发 token 里的 `iss` 会是错的值。改法二选一：
+#### 4. 验证服务状态
+
+分别检查进程存活探针与数据库就绪探针：
 
 ```sh
-# 方式一：环境变量覆盖（优先级高于配置文件）
-docker run ... -e RE0AUTH_SERVER__ISSUER=https://auth.example.com ...
-
-# 方式二：挂载自己的配置文件
-docker run ... -v "$PWD/config.toml:/app/config.toml:ro" ...
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-环境变量前缀是 `RE0AUTH_`，层级用双下划线，例如 `RE0AUTH_SERVER__BIND`、`RE0AUTH_DATABASE__URL`。
+启动成功时，`/healthz` 返回 `ok`，`/readyz` 返回 `ready`。
 
-注意：环境变量是**在配置文件之上覆盖**，不能完全代替配置文件。镜像内的 `/app/config.toml` 提供完整基础，所以只传一两个变量没问题；但如果连配置文件都不挂又只传部分字段，会报 `missing field`。
+#### 5. 创建首个管理员并获取一次性会话
 
-### 3. 验证
-
-```sh
-curl -fsS http://127.0.0.1:8080/healthz   # 进程存活
-curl -fsS http://127.0.0.1:8080/readyz    # 数据库可用且迁移完成
-```
-
-`/healthz` 只证明进程没死，`/readyz` 才能证明可以接流量。镜像已内置 `HEALTHCHECK`，两者都用作判据。
-
-### 4. 创建首个管理员
-
-新建用户默认角色是 `user`，必须显式给 `admin`：
+新建用户默认为普通角色 `user`，必须显式指定 `--role admin`：
 
 ```sh
 docker exec re0auth /app/re0auth-server --config /app/config.toml \
@@ -96,32 +120,60 @@ docker exec re0auth /app/re0auth-server --config /app/config.toml \
   admin create-session --user-id <上一步输出的 user_id>
 ```
 
-`create-session` 打印的 cookie 只出现一次，立刻用它登录 `/account`，不要落到日志里。
+`create-session` 打印的会话 Cookie 仅显示一次，请立即在浏览器中使用它登录 `/account` 与 `/admin`，不要将其写入持久化日志。
 
-### 5. 反向代理
+### 方式二：从源码构建
 
-镜像只监听容器内的 8080，TLS 终止交给反向代理。默认**不信任**任何 `X-Forwarded-For`，需要显式声明：
-
-```toml
-[server]
-trusted_proxies = ["172.16.0.0/12"]
+```sh
+git clone https://github.com/Re0Auth/re0auth.git
+cd re0auth
+sh tools/build-all.sh
 ```
 
-把 `0.0.0.0/0` 写进去会被 `--check-config` 拒绝。
+`tools/build-all.sh` 会先在 `web/` 中执行 `pnpm install --frozen-lockfile && pnpm run build`，再以 release 模式编译 `re0auth-server`；最终生成的二进制文件自带前端静态资源，运行期不再依赖 Node.js。
 
-### 配置校验
+准备配置文件并启动：
 
-改完配置先跑一次静态校验，它不读密钥，只查结构：
+```sh
+cp config.example.toml config.toml
+# 按需编辑 config.toml 并生成 data/master.key 后启动：
+./target/release/re0auth-server --config config.toml
+```
+
+## 配置与用法
+
+- **配置模板与优先级**：完整配置说明见 [`config.example.toml`](config.example.toml)，容器默认配置见 [`config.docker.toml`](config.docker.toml)，Docker Compose 示例见 [`docker-compose.yml`](docker-compose.yml)。优先级为 **环境变量 `RE0AUTH_*` > 配置文件 > 默认值**（层级用双下划线分隔，例如 `RE0AUTH_SERVER__ISSUER`、`RE0AUTH_DATABASE__URL`）。
+- **对外地址（Issuer）**：首次对外提供服务前务必将 `server.issuer` 设为实际公网访问地址；上线后再更改会导致已签发的令牌全部失效。
+- **反向代理信任**：默认不信任任何 `X-Forwarded-For`。当部署在反向代理后方时，需在 `server.trusted_proxies` 中显式填写代理网段（例如 `["172.16.0.0/12"]`）；`0.0.0.0/0` 会被配置校验拒绝。
+- **凭据安全注入**：外部 IdP 与 Connector 的 `client_secret` 或上游请求头密钥建议使用 `*_file`（如 `client_secret_file = "/run/secrets/..."`）或环境变量注入，不要明文写入示例或版本库。
+- **配置静态校验**：修改配置后，可先运行不读取密钥文件的静态结构检查：
 
 ```sh
 docker run --rm -v "$PWD/config.toml:/app/config.toml:ro" \
   docker.cnb.cool/r-0semi/re0auth:latest --config /app/config.toml --check-config
 ```
 
-密钥格式错误要到真正启动时才会暴露，所以这一步不能代替重启验证。
+如需运行下游机器人示例或调试 API 接入，请参阅 [`examples/python/README.md`](examples/python/README.md) 与 [`openapi.json`](openapi.json)。
 
-完整运维细节（备份、密钥轮换、升级、保留期）见 [`docs/design/OPERATIONS.md`](docs/design/OPERATIONS.md)。
+## 测试与参与贡献
+
+仓库根目录的 [`justfile`](justfile) 定义了本地与 CI 一致的验证闸门（前提：已构建 `web/build`）：
+
+```sh
+# 完整本地检查：fmt + clippy + workspace test + 架构测试 + 配置校验
+just check
+
+# 按需运行单项检查
+just arch          # cargo test -p re0auth-archtest -- --nocapture
+just web           # 前端依赖安装、svelte-check 与构建
+just e2e           # Playwright 浏览器 E2E 测试（需先安装 chromium）
+```
+
+欢迎通过 GitHub Issues 与 Discussions 提交问题反馈或改进建议。提交代码前请先阅读：
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md)：分层架构约束、架构白名单登记要求、禁止 `unsafe`、提交说明须附带 `Signed-off-by`（`git commit -s`），以及项目许可与换牌约定。
+- [`AGENTS.md`](AGENTS.md)：AI 协作者与本地/云端执行约定。
 
 ## 许可
 
-**AGPL-3.0-or-later**，全文见 [LICENSE](LICENSE)。贡献与换牌约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本项目采用 **AGPL-3.0-or-later** 开源许可，完整条款见 [`LICENSE`](LICENSE)；贡献授权与换牌约定见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
