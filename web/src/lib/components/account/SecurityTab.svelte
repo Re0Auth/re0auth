@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { KeyRound, Laptop, Link2, LogOut, Trash2 } from 'lucide-svelte';
+	import { ArrowRight, KeyRound, Laptop, LogOut, Trash2 } from 'lucide-svelte';
 	import {
 		apiDelete,
 		apiPost,
@@ -12,6 +12,7 @@
 		type SessionItem
 	} from '#lib/api.ts';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import ProviderIcon, { formatProviderName } from '#lib/components/ui/ProviderIcon.svelte';
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
 	import { formatDateTime, formatRelative, t } from '#lib/i18n.ts';
 	import { toast } from '#lib/toast.svelte.ts';
@@ -98,36 +99,9 @@
 
 <div class="space-y-8">
 	<section class="space-y-3">
-		<div class="flex flex-wrap items-start justify-between gap-3">
-			<div>
-				<h2 class="text-base font-semibold text-fg">{t('account.security.identitiesTitle')}</h2>
-				<p class="mt-0.5 text-sm text-fg-2">{t('account.security.identitiesDesc')}</p>
-			</div>
-			<div class="flex flex-wrap gap-2">
-				{#if providers.length === 1}
-					<button
-						type="button"
-						class="btn-secondary compact"
-						disabled={busy}
-						onclick={() => startAttach(providers[0].name)}
-					>
-						<Link2 size={13} aria-hidden="true" />
-						<span>{t('account.security.attachWith', { provider: providers[0].display_name })}</span>
-					</button>
-				{:else}
-					{#each providers as p (p.name)}
-						<button
-							type="button"
-							class="btn-secondary compact"
-							disabled={busy}
-							onclick={() => startAttach(p.name)}
-						>
-							<Link2 size={13} aria-hidden="true" />
-							<span>{t('account.security.attachWith', { provider: p.display_name })}</span>
-						</button>
-					{/each}
-				{/if}
-			</div>
+		<div>
+			<h2 class="text-base font-semibold text-fg">{t('account.security.identitiesTitle')}</h2>
+			<p class="mt-0.5 text-sm text-fg-2">{t('account.security.identitiesDesc')}</p>
 		</div>
 
 		<div class="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
@@ -170,6 +144,30 @@
 				</div>
 			{/each}
 		</div>
+
+		{#if providers.length > 0}
+			<div class="grid gap-2.5 pt-1 sm:grid-cols-2">
+				{#each providers as p (p.name)}
+					{@const label = formatProviderName(p.name, p.display_name)}
+					<button
+						type="button"
+						class="btn-secondary group min-h-11 justify-between px-4"
+						disabled={busy}
+						onclick={() => startAttach(p.name)}
+					>
+						<span class="flex items-center gap-3">
+							<ProviderIcon provider={p.name} size={18} />
+							<span>{t('account.security.attachWith', { provider: label })}</span>
+						</span>
+						<ArrowRight
+							size={15}
+							class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg"
+							aria-hidden="true"
+						/>
+					</button>
+				{/each}
+			</div>
+		{/if}
 	</section>
 
 	<section class="space-y-3">

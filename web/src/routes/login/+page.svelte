@@ -38,7 +38,7 @@
 	<title>{t('login.title')} — {t('site.brand')}</title>
 </svelte:head>
 
-<AuthLayout title={t('login.title')} subtitle={t('login.subtitle')}>
+<AuthLayout title={t('login.title')} subtitle={t('login.subtitle')} framed={false}>
 	{#if signedOut}
 		<div class="banner-info mb-4" role="status">
 			<CheckCircle2 size={16} class="mt-0.5 shrink-0" aria-hidden="true" />

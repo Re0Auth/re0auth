@@ -11,8 +11,9 @@
 	let {
 		title,
 		subtitle = '',
+		framed = true,
 		children
-	}: { title: string; subtitle?: string; children: Snippet } = $props();
+	}: { title: string; subtitle?: string; framed?: boolean; children: Snippet } = $props();
 
 	const me = $derived(getSession());
 	const mode = $derived(getThemeMode());
@@ -81,7 +82,9 @@
 		</div>
 
 		<div
-			class="rounded-xl border border-border bg-surface/95 p-6 shadow-2xl shadow-black/5 backdrop-blur-sm sm:p-7 dark:shadow-black/45"
+			class={framed
+				? 'rounded-xl border border-border bg-surface/95 p-6 shadow-2xl shadow-black/5 backdrop-blur-sm sm:p-7 dark:shadow-black/45'
+				: ''}
 		>
 			{@render children()}
 		</div>

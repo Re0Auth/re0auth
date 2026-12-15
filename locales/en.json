@@ -87,6 +87,7 @@
   "status.high": "High",
   "errors.requestFailed": "Request failed. Please try again.",
   "errors.missingCsrf": "Missing CSRF token. Refresh the page and try again.",
+  "errors.invalid_request": "The login or approval state is invalid. Please start again.",
   "errors.identity_already_bound": "This login method is already linked to another account.",
   "errors.login_requires_attach": "You are already signed in. Attach new login methods from Security & Devices.",
   "errors.login_requires_logout": "This login method belongs to a different account. Sign out before switching accounts.",

@@ -151,7 +151,7 @@ expose_upstream_detail = false
 # issuer = "https://discord.com"
 # client_id = "<application id>"
 # redirect_uri = "https://auth.example.com/auth/callback"
-# scopes = ["openid", "sso.connections"]
+# scopes = ["openid", "identify"]
 #
 # GitHub：纯 OAuth2，无 id_token / JWKS。issuer 是固定命名空间，不可改。
 # 三个端点必须全写，jwks_uri 必须留空。

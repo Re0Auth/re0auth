@@ -87,6 +87,7 @@
   "status.high": "高危",
   "errors.requestFailed": "请求失败，请稍后重试",
   "errors.missingCsrf": "当前会话缺少安全令牌，请刷新后重试",
+  "errors.invalid_request": "登录或授权状态无效，请重新发起流程。",
   "errors.identity_already_bound": "该外部登录方式已关联到其他账号，无法重复绑定。",
   "errors.login_requires_attach": "你当前已登录。如需将新登录方式关联到此账号，请从「安全与设备」发起绑定。",
   "errors.login_requires_logout": "该登录方式属于另一个账号。如需切换账号，请先退出当前会话。",
