@@ -44,7 +44,8 @@
 	import SecurityTab from '#lib/components/account/SecurityTab.svelte';
 	import SettingsTab from '#lib/components/account/SettingsTab.svelte';
 	import { t } from '#lib/i18n.ts';
-	import { setSession, signOutSession } from '#lib/session.svelte.ts';
+	import { motionSafe } from '#lib/motion.ts';
+	import { getSessionEpoch, setSession, signOutSession } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 
 	type TabKey = 'authorizations' | 'bindings' | 'security' | 'activity' | 'settings';
@@ -65,6 +66,7 @@
 
 	async function loadPortal(): Promise<void> {
 		loadError = '';
+		const epoch = getSessionEpoch();
 		try {
 			const [
 				meRes,
@@ -89,6 +91,7 @@
 				listActivity(50).catch(() => []),
 				getMeCatalog().catch(() => ({ connectors: [] }))
 			]);
+			if (epoch !== getSessionEpoch()) return;
 			me = meRes;
 			setSession(meRes);
 			authorizations = authRes;
@@ -272,7 +275,7 @@
 
 			<div class="pt-5">
 				{#key activeTab}
-					<div in:fly={{ y: 6, duration: 180, easing: cubicOut }}>
+					<div in:fly={motionSafe({ y: 6, duration: 180, easing: cubicOut })}>
 						{#if activeTab === 'authorizations'}
 							<AuthorizationsTab {authorizations} {catalog} onChanged={loadPortal} />
 						{:else if activeTab === 'bindings'}

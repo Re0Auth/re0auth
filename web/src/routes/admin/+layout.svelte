@@ -16,7 +16,13 @@
 	} from 'lucide-svelte';
 	import { ApiError, apiGet, currentLocation, meSchema, openLogin, type Me } from '#lib/api.ts';
 	import { t } from '#lib/i18n.ts';
-	import { clearSession, getSession, isSessionLoaded, setSession } from '#lib/session.svelte.ts';
+	import {
+		clearSession,
+		getSession,
+		getSessionEpoch,
+		isSessionLoaded,
+		setSession
+	} from '#lib/session.svelte.ts';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -33,8 +39,10 @@
 				gate = cached.user.role === 'admin' ? 'ready' : 'forbidden';
 			}
 		}
+		const epoch = getSessionEpoch();
 		try {
 			const res = await apiGet('/api/me', meSchema);
+			if (epoch !== getSessionEpoch()) return;
 			setSession(res);
 			me = res;
 			gate = res.user.role === 'admin' ? 'ready' : 'forbidden';

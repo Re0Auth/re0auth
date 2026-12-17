@@ -3,6 +3,7 @@
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/ui/CopyButton.svelte';
 	import { t } from '#lib/i18n.ts';
+	import { completeSignOut } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 
 	let {
@@ -43,7 +44,7 @@
 		deleting = true;
 		try {
 			await apiDelete('/api/me');
-			window.location.assign('/login?signed_out=1');
+			await completeSignOut();
 		} catch (err) {
 			toast.error(errorMessage(err));
 			deleting = false;

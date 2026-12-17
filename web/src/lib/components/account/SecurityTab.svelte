@@ -15,6 +15,7 @@
 	import ProviderIcon, { formatProviderName } from '#lib/components/ui/ProviderIcon.svelte';
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
 	import { formatDateTime, formatRelative, t } from '#lib/i18n.ts';
+	import { completeSignOut } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 
 	let {
@@ -71,7 +72,7 @@
 		try {
 			await revokeSession(session.id);
 			if (session.current) {
-				window.location.assign('/login?signed_out=1');
+				await completeSignOut();
 				return;
 			}
 			toast.success(t('account.security.sessionRevoked'));
@@ -88,8 +89,7 @@
 		busy = true;
 		try {
 			await apiPostNoContent('/api/logout-all');
-			toast.success(t('account.security.allLoggedOut'));
-			window.location.assign('/login?signed_out=1');
+			await completeSignOut(t('account.security.allLoggedOut'));
 		} catch (err) {
 			toast.error(errorMessage(err));
 			busy = false;

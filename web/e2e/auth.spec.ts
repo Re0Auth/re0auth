@@ -404,7 +404,8 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 
 	await page.getByRole('tab', { name: /登录与设备/ }).click();
 	await page.getByRole('button', { name: '退出全部会话' }).click();
-	await expect(page).toHaveURL(/\/login/);
+	await expect(page).toHaveURL(`${APP}/`);
+	await expect(page.getByText('所有会话已全部清除')).toBeVisible();
 	await context.close();
 });
 
@@ -421,7 +422,7 @@ test('device entry reaches SPA approval and token exchange', async ({ browser, r
 	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 	await page.goto(`/device?user_code=${encodeURIComponent(device.user_code)}`);
-	await expect(page.getByRole('heading', { name: '设备登录授权' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '设备登录授权' }).first()).toBeVisible();
 	await page.getByRole('link', { name: '登录并继续' }).click();
 	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
 	await expect(page).toHaveURL(/\/device\?user_code=/);

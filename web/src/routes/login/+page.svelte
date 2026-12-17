@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-svelte';
+	import { AlertCircle, ArrowRight } from 'lucide-svelte';
 	import {
 		codeMessage,
 		errorMessage,
@@ -12,18 +12,20 @@
 	import AuthLayout from '#lib/components/layouts/AuthLayout.svelte';
 	import ProviderIcon, { formatProviderName } from '#lib/components/ui/ProviderIcon.svelte';
 	import { t } from '#lib/i18n.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 
 	let providers = $state<Provider[]>([]);
 	let loading = $state(true);
 	let loadError = $state('');
 	let authError = $state('');
-	let signedOut = $state(false);
 	let returnTo = $state('/account');
 
 	onMount(async () => {
 		returnTo = readQuery('return_to') || '/account';
 		authError = readQuery('auth_error');
-		signedOut = readQuery('signed_out') === '1';
+		if (readQuery('signed_out') === '1') {
+			toast.success(t('login.signedOut'));
+		}
 		try {
 			providers = await fetchProviders();
 		} catch (err) {
@@ -39,13 +41,6 @@
 </svelte:head>
 
 <AuthLayout title={t('login.title')} subtitle={t('login.subtitle')} framed={false}>
-	{#if signedOut}
-		<div class="banner-info mb-4" role="status">
-			<CheckCircle2 size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-			<span>{t('login.signedOut')}</span>
-		</div>
-	{/if}
-
 	{#if authError}
 		<div class="banner-error mb-4" role="alert">
 			<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
@@ -73,7 +68,7 @@
 				{@const label = formatProviderName(provider.name, provider.display_name)}
 				<button
 					type="button"
-					class="btn-secondary group min-h-11 w-full justify-between px-4"
+					class="btn-secondary group min-h-11 w-full justify-between px-4 max-sm:py-2 max-sm:text-left"
 					onclick={() => startLogin(returnTo, provider.name)}
 				>
 					<span class="flex items-center gap-3">
@@ -82,7 +77,7 @@
 					</span>
 					<ArrowRight
 						size={15}
-						class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg"
+						class="text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg max-sm:shrink-0"
 						aria-hidden="true"
 					/>
 				</button>
