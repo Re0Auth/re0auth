@@ -31,9 +31,16 @@ export const virtualViewport: Action<HTMLElement, VirtualViewportOptions> = (nod
 	let enteredOnce = false;
 	let currentInView = false;
 	let observerInView = false;
+	let observer: IntersectionObserver | null = null;
+	let raf = 0;
 	const continuous = Boolean(options.onChange);
-	const topPct = Math.round((options.topInset ?? 0.1) * 100);
-	const bottomPct = Math.round((options.bottomInset ?? 0.14) * 100);
+	const topInset = options.topInset ?? 0.1;
+	const bottomInset = options.bottomInset ?? 0.14;
+	const rootMargin = (): string => {
+		const top = Math.round(window.innerHeight * topInset);
+		const bottom = Math.round(window.innerHeight * bottomInset);
+		return `-${top}px 0px -${bottom}px 0px`;
+	};
 
 	const emitState = (next: boolean) => {
 		if (next && !enteredOnce) {
@@ -54,7 +61,7 @@ export const virtualViewport: Action<HTMLElement, VirtualViewportOptions> = (nod
 		const nearBottom = window.scrollY + window.innerHeight >= doc.scrollHeight - 48;
 		if (!nearBottom) return false;
 		const rect = node.getBoundingClientRect();
-		const topBound = window.innerHeight * (options.topInset ?? 0.1);
+		const topBound = window.innerHeight * topInset;
 		return rect.bottom > topBound && rect.top < window.innerHeight;
 	};
 
@@ -72,27 +79,39 @@ export const virtualViewport: Action<HTMLElement, VirtualViewportOptions> = (nod
 		return {};
 	}
 
-	const observer = new IntersectionObserver(
-		(entries) => {
-			for (const entry of entries) {
-				observerInView = entry.isIntersecting;
+	function createObserver(): void {
+		observer?.disconnect();
+		observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					observerInView = entry.isIntersecting;
+				}
+				syncState();
+			},
+			{
+				root: null,
+				rootMargin: rootMargin(),
+				threshold: 0.05
 			}
-			syncState();
-		},
-		{
-			root: null,
-			rootMargin: `-${topPct}% 0px -${bottomPct}% 0px`,
-			threshold: 0.05
-		}
-	);
+		);
+		observer.observe(node);
+	}
 
-	observer.observe(node);
+	function handleResize(): void {
+		createObserver();
+		syncState();
+	}
+
+	createObserver();
 	window.addEventListener('scroll', syncState, { passive: true });
-	const raf = window.requestAnimationFrame(syncState);
+	window.addEventListener('resize', handleResize, { passive: true });
+	raf = window.requestAnimationFrame(syncState);
 
 	function cleanup(): void {
-		observer.disconnect();
+		observer?.disconnect();
+		observer = null;
 		window.removeEventListener('scroll', syncState);
+		window.removeEventListener('resize', handleResize);
 		window.cancelAnimationFrame(raf);
 	}
 

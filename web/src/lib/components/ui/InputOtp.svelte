@@ -35,6 +35,7 @@
 	let inputEl = $state<HTMLInputElement>();
 	let focused = $state(false);
 	let allSelected = $state(false);
+	let caretIndex = $state(0);
 	let wasInvalid = false;
 
 	function sanitize(raw: string): string {
@@ -45,7 +46,7 @@
 
 	const cleanValue = $derived(sanitize(value));
 	const chars = $derived(Array.from(cleanValue));
-	const activeIndex = $derived(focused ? Math.min(chars.length, length - 1) : -1);
+	const activeIndex = $derived(focused ? Math.min(caretIndex, length - 1) : -1);
 
 	const breakAfter = $derived.by(() => {
 		const set = new Set<number>();
@@ -87,13 +88,19 @@
 		wasInvalid = invalid;
 	});
 
+	function syncSelection(el: HTMLInputElement): void {
+		const end = el.value.length;
+		allSelected = end > 0 && el.selectionStart === 0 && el.selectionEnd === end;
+		caretIndex = el.selectionStart ?? end;
+	}
+
 	function handleInput(event: Event): void {
 		const el = event.currentTarget as HTMLInputElement;
 		const next = sanitize(el.value);
 		if (el.value !== next) {
 			el.value = next;
 		}
-		allSelected = false;
+		syncSelection(el);
 		if (next !== cleanValue) {
 			onvaluechange?.(next);
 			if (next.length === length) {
@@ -103,30 +110,7 @@
 	}
 
 	function handleSelect(event: Event): void {
-		const el = event.currentTarget as HTMLInputElement;
-		const end = el.value.length;
-		const whole = end > 0 && el.selectionStart === 0 && el.selectionEnd === end;
-		allSelected = whole;
-		if (!whole && (el.selectionStart !== end || el.selectionEnd !== end)) {
-			el.setSelectionRange(end, end);
-		}
-	}
-
-	function handleKeyDown(event: KeyboardEvent): void {
-		if (
-			event.key === 'ArrowLeft' ||
-			event.key === 'ArrowRight' ||
-			event.key === 'ArrowUp' ||
-			event.key === 'ArrowDown' ||
-			event.key === 'Home' ||
-			event.key === 'End'
-		) {
-			event.preventDefault();
-			const el = event.currentTarget as HTMLInputElement;
-			const end = el.value.length;
-			el.setSelectionRange(end, end);
-			allSelected = false;
-		}
+		syncSelection(event.currentTarget as HTMLInputElement);
 	}
 </script>
 
@@ -146,8 +130,12 @@
 			value={cleanValue}
 			oninput={handleInput}
 			onselect={handleSelect}
-			onkeydown={handleKeyDown}
-			onfocus={() => (focused = true)}
+			onkeyup={handleSelect}
+			onclick={handleSelect}
+			onfocus={(event) => {
+				focused = true;
+				syncSelection(event.currentTarget);
+			}}
 			onblur={() => {
 				focused = false;
 				allSelected = false;

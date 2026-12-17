@@ -7,6 +7,8 @@
 		Globe,
 		KeyRound,
 		Layers,
+		Pause,
+		Play,
 		ShieldCheck,
 		Terminal
 	} from 'lucide-svelte';
@@ -54,7 +56,8 @@
 	let activeRoute = $state(0);
 	let hovered = $state(false);
 	let focused = $state(false);
-	const paused = $derived(hovered || focused);
+	let userPaused = $state(false);
+	const paused = $derived(hovered || focused || userPaused);
 
 	const currentRoute = $derived(routes[activeRoute] ?? routes[0]);
 	const activeUpstream = $derived(upstreams[currentRoute.upstreamIndex]);
@@ -99,6 +102,7 @@
 
 <div
 	class="relative py-2"
+	class:is-paused={paused}
 	role="region"
 	aria-label={t('home.diagram.label')}
 	onmouseenter={() => (hovered = true)}
@@ -283,10 +287,25 @@
 				{currentRoute.scope}
 			</code>
 		</div>
-		<span class="inline-flex items-center gap-1.5 text-fg-3">
-			<ShieldCheck size={13} class="text-success" aria-hidden="true" />
-			<span>{t('home.diagram.flowNote')}</span>
-		</span>
+		<div class="inline-flex items-center gap-2">
+			<button
+				type="button"
+				class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-fg-2 transition-colors hover:border-border-strong hover:text-fg"
+				aria-pressed={userPaused}
+				onclick={() => (userPaused = !userPaused)}
+			>
+				{#if userPaused}
+					<Play size={11} aria-hidden="true" />
+				{:else}
+					<Pause size={11} aria-hidden="true" />
+				{/if}
+				<span>{userPaused ? t('home.diagram.resume') : t('home.diagram.pause')}</span>
+			</button>
+			<span class="inline-flex items-center gap-1.5 text-fg-3">
+				<ShieldCheck size={13} class="text-success" aria-hidden="true" />
+				<span>{t('home.diagram.flowNote')}</span>
+			</span>
+		</div>
 	</div>
 </div>
 
@@ -324,6 +343,18 @@
 	.beam-active {
 		stroke-opacity: 0.95;
 		animation-duration: 1.8s;
+	}
+
+	.is-paused .hub-halo,
+	.is-paused .beam-line {
+		animation-play-state: paused;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.hub-halo,
+		.beam-line {
+			animation: none;
+		}
 	}
 
 	@keyframes beam-travel {

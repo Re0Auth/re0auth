@@ -6,6 +6,8 @@ import { toast } from '#lib/toast.svelte.ts';
 let currentSession = $state<Me | null>(null);
 let loaded = $state(false);
 let inflight: Promise<Me | null> | null = null;
+let invalidated = 0;
+let requestSeq = 0;
 
 export function getSession(): Me | null {
 	return currentSession;
@@ -15,12 +17,21 @@ export function isSessionLoaded(): boolean {
 	return loaded;
 }
 
+export function getSessionEpoch(): number {
+	return invalidated;
+}
+
 export function setSession(next: Me | null): void {
+	requestSeq += 1;
+	inflight = null;
 	currentSession = next;
 	loaded = true;
 }
 
 export function clearSession(): void {
+	invalidated += 1;
+	requestSeq += 1;
+	inflight = null;
 	currentSession = null;
 	loaded = true;
 }
@@ -32,19 +43,23 @@ export async function ensureSession(force = false): Promise<Me | null> {
 	if (!force && inflight) {
 		return inflight;
 	}
+	const epoch = invalidated;
+	const seq = ++requestSeq;
 	const task = apiGet('/api/me', meSchema)
 		.then((res) => {
+			if (epoch !== invalidated || seq !== requestSeq) return currentSession;
 			currentSession = res;
 			loaded = true;
 			return res;
 		})
 		.catch(() => {
+			if (epoch !== invalidated || seq !== requestSeq) return currentSession;
 			currentSession = null;
 			loaded = true;
 			return null;
 		})
 		.finally(() => {
-			if (inflight === task) {
+			if (seq === requestSeq && inflight === task) {
 				inflight = null;
 			}
 		});

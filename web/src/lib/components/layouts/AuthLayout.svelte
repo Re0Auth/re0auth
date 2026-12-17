@@ -6,6 +6,7 @@
 	import { ArrowLeft, Globe, KeyRound } from 'lucide-svelte';
 	import ThemeToggle from '#lib/components/ui/ThemeToggle.svelte';
 	import { getLocale, setLocale, t } from '#lib/i18n.ts';
+	import { motionSafe } from '#lib/motion.ts';
 	import { getSession } from '#lib/session.svelte.ts';
 
 	let {
@@ -82,8 +83,19 @@
 							? 'max-w-[460px] lg:grid lg:max-w-[900px] lg:grid-cols-[minmax(0,360px)_minmax(0,440px)] lg:items-center lg:justify-center'
 							: 'max-w-[440px] lg:grid lg:max-w-[840px] lg:grid-cols-[minmax(0,336px)_minmax(0,400px)] lg:items-center lg:justify-center'
 						: 'max-w-[440px]'}"
-					in:fly={{ x: isSplit ? 28 : 0, y: isSplit ? 0 : 10, duration: 360, delay: 80, easing: cubicOut }}
-					out:fly={{ x: isSplit ? -28 : 0, y: isSplit ? 0 : -6, duration: 200, easing: cubicOut }}
+					in:fly={motionSafe({
+						x: isSplit ? 28 : 0,
+						y: isSplit ? 0 : 10,
+						duration: 360,
+						delay: 80,
+						easing: cubicOut
+					})}
+					out:fly={motionSafe({
+						x: isSplit ? -28 : 0,
+						y: isSplit ? 0 : -6,
+						duration: 200,
+						easing: cubicOut
+					})}
 				>
 					<div
 						class="mb-6 flex flex-col {left

@@ -8,6 +8,8 @@
 		KeyRound,
 		Link,
 		Lock,
+		Pause,
+		Play,
 		ShieldCheck,
 		Star
 	} from 'lucide-svelte';
@@ -81,6 +83,7 @@
 
 	let visibleSteps = $state<Record<string, boolean>>({});
 	let playingSteps = $state<Record<string, boolean>>({});
+	let userPaused = $state(false);
 
 	function revealStep(id: string): void {
 		if (visibleSteps[id]) return;
@@ -138,6 +141,22 @@
 				/>
 			</h2>
 		</div>
+	</div>
+
+	<div class="flex justify-end pb-4">
+		<button
+			type="button"
+			class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-fg-2 transition-colors hover:border-border-strong hover:text-fg"
+			aria-pressed={userPaused}
+			onclick={() => (userPaused = !userPaused)}
+		>
+			{#if userPaused}
+				<Play size={12} aria-hidden="true" />
+			{:else}
+				<Pause size={12} aria-hidden="true" />
+			{/if}
+			<span>{userPaused ? t('home.howto.resume') : t('home.howto.pause')}</span>
+		</button>
 	</div>
 
 	<!-- Borderless alternating left/right editorial blocks separated by hairline rules -->
@@ -216,8 +235,9 @@
 						class="demo-stage reveal-block lg:col-span-7 {reversed ? 'lg:order-1' : 'lg:order-2'}"
 						class:is-visible={shown}
 						class:has-entered={shown}
-						class:is-playing={playing}
+						class:is-playing={playing && !userPaused}
 						style="--rb-delay: 240ms; --rb-dur: 720ms;"
+						aria-hidden="true"
 					>
 						<div
 							class="relative flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs sm:min-h-[364px] lg:min-h-[384px]"

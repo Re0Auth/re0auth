@@ -22,6 +22,7 @@
 	import MissingBindingsPanel from '#lib/components/ui/MissingBindingsPanel.svelte';
 	import ScopeList from '#lib/components/ui/ScopeList.svelte';
 	import { t } from '#lib/i18n.ts';
+	import { motionSafe } from '#lib/motion.ts';
 
 	let me = $state<Me | null>(null);
 	let loadingSession = $state(true);
@@ -54,7 +55,7 @@
 				getPendingDevice(formatted),
 				getMeCatalog().catch(() => ({ connectors: [] }))
 			]);
-			if (seq !== lookupSeq) return;
+			if (seq !== lookupSeq || resultState) return;
 			pending = deviceRes;
 			displayPending = deviceRes;
 			catalog = catRes.connectors;
@@ -96,14 +97,21 @@
 
 	async function handleDecide(decision: 'approve' | 'deny'): Promise<void> {
 		if (!pending || deciding) return;
+		const code = pending.user_code;
+		const seq = lookupSeq;
 		deciding = decision;
 		lookupError = '';
 		try {
-			await decideDevice(pending.user_code, decision);
+			await decideDevice(code, decision);
+			if (seq !== lookupSeq || pending?.user_code !== code) return;
+			lookupSeq += 1;
+			lookingUp = false;
 			resultState = decision === 'approve' ? 'approved' : 'denied';
 			pending = null;
 		} catch (err) {
-			lookupError = errorMessage(err);
+			if (seq === lookupSeq && pending?.user_code === code) {
+				lookupError = errorMessage(err);
+			}
 		} finally {
 			deciding = '';
 		}
@@ -128,7 +136,10 @@
 	);
 
 	function resetToCodeEntry(): void {
+		if (deciding || lookingUp) return;
+		lookupSeq += 1;
 		pending = null;
+		displayPending = null;
 		lookupError = '';
 		resultState = '';
 		userCode = '';
@@ -149,7 +160,8 @@
 				{#if !resultState}
 					<button
 						type="button"
-						class="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg max-sm:min-h-10 max-sm:shrink-0"
+						class="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-55 max-sm:min-h-10 max-sm:shrink-0"
+						disabled={deciding !== '' || lookingUp}
 						onclick={resetToCodeEntry}
 					>
 						<ArrowLeft size={12} aria-hidden="true" />
@@ -203,8 +215,8 @@
 			{#key resultState || 'pending'}
 				<div
 					class="col-start-1 row-start-1"
-					in:fly={{ y: 12, duration: 280, delay: 80, easing: cubicOut }}
-					out:fly={{ y: -10, duration: 170, easing: cubicOut }}
+					in:fly={motionSafe({ y: 12, duration: 280, delay: 80, easing: cubicOut })}
+					out:fly={motionSafe({ y: -10, duration: 170, easing: cubicOut })}
 				>
 					{#if resultState === 'approved'}
 						<div class="space-y-4 py-4 text-center">
@@ -231,6 +243,7 @@
 							</div>
 						</div>
 					{:else if displayPending}
+						{@const reviewedCode = displayPending.user_code}
 						<div class="space-y-4">
 							<div>
 								<h2 class="mb-2.5 text-xs font-medium tracking-wider text-fg-3 uppercase">
@@ -243,7 +256,11 @@
 								<MissingBindingsPanel
 									missing={displayPending.missing_bindings}
 									returnTo={`/device?user_code=${encodeURIComponent(displayPending.user_code)}`}
-									onBound={() => lookupPending(displayPending!.user_code)}
+									onBound={() => {
+										if (pending?.user_code === reviewedCode && !resultState) {
+											void lookupPending(reviewedCode);
+										}
+									}}
 								/>
 							{/if}
 
