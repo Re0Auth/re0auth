@@ -422,7 +422,7 @@ test('device entry reaches SPA approval and token exchange', async ({ browser, r
 	await context.addCookies([{ name: 're0auth_lang', value: 'zh-CN', url: APP }]);
 	const page = await context.newPage();
 	await page.goto(`/device?user_code=${encodeURIComponent(device.user_code)}`);
-	await expect(page.getByRole('heading', { name: '设备登录授权' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: '设备登录授权' }).first()).toBeVisible();
 	await page.getByRole('link', { name: '登录并继续' }).click();
 	await page.getByRole('button', { name: /使用 .* 登录/ }).click();
 	await expect(page).toHaveURL(/\/device\?user_code=/);
