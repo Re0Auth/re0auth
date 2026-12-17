@@ -404,7 +404,8 @@ test('consent page approves and account can revoke', async ({ browser }) => {
 
 	await page.getByRole('tab', { name: /登录与设备/ }).click();
 	await page.getByRole('button', { name: '退出全部会话' }).click();
-	await expect(page).toHaveURL(/\/login/);
+	await expect(page).toHaveURL(`${APP}/`);
+	await expect(page.getByText('所有会话已全部清除')).toBeVisible();
 	await context.close();
 });
 

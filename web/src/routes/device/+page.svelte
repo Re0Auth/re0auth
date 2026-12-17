@@ -63,6 +63,9 @@
 			if (seq !== lookupSeq) return;
 			if (err instanceof ApiError && err.status === 401) {
 				me = null;
+				pending = null;
+				displayPending = null;
+				resultState = '';
 				return;
 			}
 			pending = null;
@@ -314,6 +317,13 @@
 					<AlertCircle size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
 					<span>{lookupError}</span>
 				</div>
+				<button
+					type="button"
+					class="btn-primary w-full max-sm:min-h-11"
+					onclick={() => void lookupPending(userCode)}
+				>
+					{t('device.retry')}
+				</button>
 			{/if}
 		</form>
 	{/if}

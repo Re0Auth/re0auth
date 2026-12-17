@@ -16,6 +16,7 @@ interface TransitionPoint {
 interface ActiveTransition {
 	transition: ViewTransition;
 	target: ResolvedTheme;
+	mode: ThemeMode;
 	named: HTMLElement | null;
 	prevName: string;
 	animations: Animation[];
@@ -28,6 +29,7 @@ const REDUCED_DURATION_MS = 160;
 const CIRCLE_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const FADE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const BUTTON_LAYER = 'theme-toggle-button';
+const THEME_CYCLE: ThemeMode[] = ['light', 'dark', 'system'];
 
 function initialDomMode(): ThemeMode {
 	if (typeof document === 'undefined') return 'system';
@@ -143,7 +145,7 @@ function releaseRun(run: ActiveTransition): void {
 	}
 }
 
-function commitWithFrozenTransitions(next: ResolvedTheme): void {
+function commitWithFrozenTransitions(next: ThemeMode): void {
 	const root = document.documentElement;
 	root.setAttribute('data-theme-transition-still', '');
 	flushSync(() => {
@@ -154,7 +156,8 @@ function commitWithFrozenTransitions(next: ResolvedTheme): void {
 	root.removeAttribute('data-theme-transition-still');
 }
 
-export function switchTheme(next: ResolvedTheme, from?: Origin): void {
+export function switchTheme(next: ThemeMode, from?: Origin): void {
+	const nextResolved = next === 'system' ? resolveSystem() : next;
 	const turn = ++generation;
 	const commit = () => {
 		if (turn === generation) {
@@ -172,7 +175,7 @@ export function switchTheme(next: ResolvedTheme, from?: Origin): void {
 	if (
 		typeof document === 'undefined' ||
 		typeof document.startViewTransition !== 'function' ||
-		next === readDomTheme()
+		nextResolved === readDomTheme()
 	) {
 		applyTheme(next, true);
 		return;
@@ -197,7 +200,7 @@ export function switchTheme(next: ResolvedTheme, from?: Origin): void {
 		if (event.target !== root || !box) return;
 		const { clientX: cx, clientY: cy } = event;
 		if (cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom) {
-			switchTheme(next === 'dark' ? 'light' : 'dark', from);
+			cycleTheme(from);
 		}
 	};
 	root.addEventListener('click', onRootClick);
@@ -205,7 +208,8 @@ export function switchTheme(next: ResolvedTheme, from?: Origin): void {
 	const transition = document.startViewTransition(commit);
 	const run: ActiveTransition = {
 		transition,
-		target: next,
+		target: nextResolved,
+		mode: next,
 		named,
 		prevName,
 		animations: [],
@@ -257,11 +261,12 @@ export function switchTheme(next: ResolvedTheme, from?: Origin): void {
 	transition.finished.then(finish, finish);
 }
 
-export function toggleTheme(from?: Origin): void {
-	const current = activeRun?.target ?? readDomTheme();
-	switchTheme(current === 'dark' ? 'light' : 'dark', from);
+function nextThemeMode(current: ThemeMode): ThemeMode {
+	const index = THEME_CYCLE.indexOf(current);
+	return THEME_CYCLE[(index + 1) % THEME_CYCLE.length] ?? 'system';
 }
 
 export function cycleTheme(from?: Origin): void {
-	toggleTheme(from);
+	const currentMode = activeRun?.mode ?? mode;
+	switchTheme(nextThemeMode(currentMode), from);
 }

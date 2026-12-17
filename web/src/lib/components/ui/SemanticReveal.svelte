@@ -84,6 +84,10 @@
 		return raw.split(/(\s+)/).filter(Boolean);
 	}
 
+	const accessibleText = $derived(
+		(parts && parts.length > 0 ? parts : [{ text }]).map((part) => part.text).join('')
+	);
+
 	const tokens = $derived.by<RenderToken[]>(() => {
 		const sourceParts: TextPart[] = parts && parts.length > 0 ? parts : [{ text }];
 		const out: RenderToken[] = [];
@@ -105,16 +109,19 @@
 </script>
 
 <span class="sr-root {className}" class:is-active={active}>
-	{#each tokens as tok, i (`${i}-${tok.text}`)}
-		{#if tok.isSpace}
-			{tok.text}
-		{:else}
-			<span
-				class="sr-token {tok.class ?? ''}"
-				style="--sr-delay: {delay + tok.index * step}ms; --sr-dur: {duration}ms;"
-			>{tok.text}</span>
-		{/if}
-	{/each}
+	<span class="sr-only">{accessibleText}</span>
+	<span aria-hidden="true">
+		{#each tokens as tok, i (`${i}-${tok.text}`)}
+			{#if tok.isSpace}
+				{tok.text}
+			{:else}
+				<span
+					class="sr-token {tok.class ?? ''}"
+					style="--sr-delay: {delay + tok.index * step}ms; --sr-dur: {duration}ms;"
+				>{tok.text}</span>
+			{/if}
+		{/each}
+	</span>
 </span>
 
 <style>

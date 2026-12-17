@@ -23,13 +23,7 @@ export default defineConfig({
 					'default-src': ['self'],
 					'script-src': ['self'],
 					'style-src': ['self', 'unsafe-inline', 'https://somnia.xtower.site'],
-					'img-src': [
-						'self',
-						'data:',
-						'https://www.phib19.top',
-						'https://maimai.lxns.net',
-						'https://maimai.diving-fish.com'
-					],
+					'img-src': ['self', 'data:'],
 					'connect-src': ['self'],
 					'font-src': ['self', 'https://somnia.xtower.site'],
 					'form-action': ['self'],

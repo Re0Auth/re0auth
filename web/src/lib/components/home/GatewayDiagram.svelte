@@ -21,7 +21,7 @@
 	const routes: FlowRoute[] = [
 		{ upstreamIndex: 0, downstreamIndex: 0, scope: 'phigros.phihub.read' },
 		{ upstreamIndex: 1, downstreamIndex: 1, scope: 'maimai.lxns.read' },
-		{ upstreamIndex: 2, downstreamIndex: 2, scope: 'maimai.diving-fish.read' }
+		{ upstreamIndex: 2, downstreamIndex: 2, scope: 'maimai.diving_fish.read' }
 	];
 
 	const upstreams = [
@@ -29,26 +29,21 @@
 			id: 'phihub',
 			name: 'PhiHub',
 			tag: 'OAuth / Token',
-			icon: Gamepad2,
-			iconUrl: 'https://www.phib19.top/otherimg/Phigros_Icon_3.0.0.png'
+			icon: Gamepad2
 		},
 		{
 			id: 'lxns',
 			name: 'LXNS',
 			tag: 'OAuth / Key',
-			icon: Layers,
-			iconUrl: 'https://maimai.lxns.net/favicon.webp'
+			icon: Layers
 		},
 		{
 			id: 'diving-fish',
 			name: 'Diving-Fish',
 			tag: 'Token',
-			icon: Database,
-			iconUrl: 'https://maimai.diving-fish.com/favicon.ico'
+			icon: Database
 		}
 	] as const;
-
-	let failedIcons = $state<Record<string, boolean>>({});
 
 	const downstreams = $derived([
 		{ id: 'bot', name: t('home.diagram.bot'), tag: 'QQ / Discord', icon: Bot },
@@ -57,7 +52,9 @@
 	]);
 
 	let activeRoute = $state(0);
-	let paused = $state(false);
+	let hovered = $state(false);
+	let focused = $state(false);
+	const paused = $derived(hovered || focused);
 
 	const currentRoute = $derived(routes[activeRoute] ?? routes[0]);
 	const activeUpstream = $derived(upstreams[currentRoute.upstreamIndex]);
@@ -103,9 +100,15 @@
 <div
 	class="relative py-2"
 	role="region"
-	aria-label="Re0Auth Gateway Topology"
-	onmouseenter={() => (paused = true)}
-	onmouseleave={() => (paused = false)}
+	aria-label={t('home.diagram.label')}
+	onmouseenter={() => (hovered = true)}
+	onmouseleave={() => (hovered = false)}
+	onfocusin={() => (focused = true)}
+	onfocusout={(event) => {
+		if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+			focused = false;
+		}
+	}}
 >
 	<!-- Subtle open-canvas dot field -->
 	<div class="diagram-dots pointer-events-none absolute -inset-4" aria-hidden="true"></div>
@@ -194,24 +197,11 @@
 						onclick={() => focusUpstream(i)}
 					>
 						<span
-							class="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border transition-colors sm:size-9 {active
+							class="flex size-7 shrink-0 items-center justify-center rounded-lg border transition-colors sm:size-9 {active
 								? 'border-link/40 bg-bg text-link'
 								: 'border-border bg-bg text-fg-2 group-hover:text-fg'}"
 						>
-							{#if failedIcons[item.id]}
-								<Icon size={16} aria-hidden="true" />
-							{:else}
-								<img
-									src={item.iconUrl}
-									alt={item.name}
-									class="h-full w-full object-cover"
-									referrerpolicy="no-referrer"
-									decoding="async"
-									onerror={() => {
-										failedIcons = { ...failedIcons, [item.id]: true };
-									}}
-								/>
-							{/if}
+							<Icon size={16} aria-hidden="true" />
 						</span>
 						<span class="min-w-0 sm:flex-1">
 							<span class="block text-xs font-semibold text-fg max-lg:text-balance sm:text-sm lg:truncate">{item.name}</span>

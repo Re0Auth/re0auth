@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { Spring } from 'svelte/motion';
 	import { t } from '#lib/i18n.ts';
-	import { getResolvedTheme, toggleTheme } from '#lib/theme.svelte.ts';
+	import {
+		cycleTheme,
+		getResolvedTheme,
+		getThemeMode,
+		type ThemeMode
+	} from '#lib/theme.svelte.ts';
 
 	interface Props {
 		class?: string;
@@ -10,7 +15,18 @@
 	let { class: className = '' }: Props = $props();
 
 	const resolved = $derived(getResolvedTheme());
+	const mode = $derived(getThemeMode());
 	const isDark = $derived(resolved === 'dark');
+	const nextMode = $derived<ThemeMode>(
+		mode === 'light' ? 'dark' : mode === 'dark' ? 'system' : 'light'
+	);
+	const nextLabel = $derived(
+		nextMode === 'light'
+			? t('site.theme.light')
+			: nextMode === 'dark'
+				? t('site.theme.dark')
+				: t('site.theme.system')
+	);
 
 	// Exact Sun <-> Moon SVG path geometry with matching command topology for seamless morphing.
 	const SUN_R = 4.25;
@@ -136,17 +152,20 @@
 	const raysD = $derived(buildRaysPath(morph.current));
 
 	function handleClick(event: MouseEvent): void {
-		toggleTheme(event.currentTarget as HTMLElement);
+		cycleTheme(event.currentTarget as HTMLElement);
 	}
 </script>
 
 <button
-	class="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-2 transition-colors duration-150 hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-link focus-visible:outline-none sm:size-8 {className}"
+	class="relative inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-2 transition-colors duration-150 hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-link focus-visible:outline-none sm:size-8 {className}"
 	type="button"
 	aria-label={t('site.theme.toggle')}
-	title={isDark ? t('site.theme.light') : t('site.theme.dark')}
+	title={nextLabel}
 	onclick={handleClick}
 >
+	{#if mode === 'system'}
+		<span class="absolute right-1 bottom-1 size-1.5 rounded-full bg-link" aria-hidden="true"></span>
+	{/if}
 	<svg
 		viewBox="0 0 24 24"
 		width="16"
