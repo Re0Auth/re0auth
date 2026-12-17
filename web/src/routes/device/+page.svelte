@@ -196,7 +196,7 @@
 	framed={false}
 	showLogo={false}
 	transitionKey={stageKey}
-	left={inReview ? pendingLeft : undefined}
+	left={!loadingSession && inReview ? pendingLeft : undefined}
 >
 	{#if loadingSession}
 		<div class="py-6 text-center text-sm text-fg-2">{t('common.loading')}</div>
